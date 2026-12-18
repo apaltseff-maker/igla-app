@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { PayrollPdfButton } from "./pdf-button";
 import { formatRUDate } from "@/lib/format";
 
 export default async function PayrollDetailsPage({
@@ -43,7 +44,10 @@ export default async function PayrollDetailsPage({
           </h1>
           <div className="text-sm text-muted">Период: {formatRUDate(from)} — {formatRUDate(to)}</div>
         </div>
-        <Link className="text-accent hover:underline text-sm" href={`/app/payroll?from=${from}&to=${to}`}>← Назад</Link>
+        <div className="flex items-center gap-2">
+          <PayrollPdfButton sewerId={sewer_id} from={from} to={to} />
+          <Link className="text-accent hover:underline text-sm" href={`/app/payroll?from=${from}&to=${to}`}>← Назад</Link>
+        </div>
       </div>
 
       {error && <div className="text-sm text-danger">{error.message}</div>}
@@ -51,6 +55,7 @@ export default async function PayrollDetailsPage({
       <div className="border border-border rounded-xl overflow-hidden">
         <table className="w-full text-[13px]">
           <colgroup>
+            <col className="w-[90px]" />  {/* № пачки */}
             <col />                        {/* Артикул (резиновая) */}
             <col className="w-[100px]" />  {/* Расценка */}
             <col className="w-[100px]" />  {/* Закрыто */}
@@ -58,6 +63,7 @@ export default async function PayrollDetailsPage({
           </colgroup>
           <thead className="bg-bg">
             <tr>
+              <th className="px-3 py-2 text-left font-semibold">№ пачки</th>
               <th className="px-3 py-2 text-left font-semibold">Артикул / цвет / размер</th>
               <th className="px-3 py-2 text-right font-semibold">Расценка</th>
               <th className="px-3 py-2 text-right font-semibold">Закрыто (шт)</th>
@@ -67,6 +73,7 @@ export default async function PayrollDetailsPage({
           <tbody className="bg-card">
             {(data ?? []).map((r: any, idx: number) => (
               <tr key={idx} className="border-t border-border hover:bg-bg/50">
+                <td className="px-3 py-2 tabular-nums">{r.bundle_no ?? "—"}</td>
                 <td className="px-3 py-2 truncate" title={`${r.item_cut_name} / ${r.color ?? ""} / ${r.size ?? ""}`}>
                   {r.item_cut_name} / {r.color ?? ""} / {r.size ?? ""}
                 </td>
@@ -77,13 +84,13 @@ export default async function PayrollDetailsPage({
             ))}
             {(data ?? []).length === 0 && (
               <tr>
-                <td className="px-3 py-3 text-muted" colSpan={4}>Нет данных за период</td>
+                <td className="px-3 py-3 text-muted" colSpan={5}>Нет данных за период</td>
               </tr>
             )}
           </tbody>
           <tfoot className="bg-bg border-t border-border">
             <tr>
-              <td className="px-3 py-2 font-semibold" colSpan={3}>Итого</td>
+              <td className="px-3 py-2 font-semibold" colSpan={4}>Итого</td>
               <td className="px-3 py-2 text-right tabular-nums font-semibold text-accent">{total.toFixed(2)}</td>
             </tr>
           </tfoot>

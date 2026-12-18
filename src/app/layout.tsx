@@ -9,8 +9,8 @@ const onest = Onest({
 });
 
 export const metadata: Metadata = {
-  title: "Atelier Portal",
-  description: "Система управления швейным цехом",
+  title: "Золотая Игла — учёт швейного производства",
+  description: "Учёт швейного производства",
 };
 
 export default function RootLayout({

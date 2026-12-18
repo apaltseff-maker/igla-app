@@ -30,7 +30,7 @@ export async function POST(req: Request) {
 
     if (assignments && assignments.length > 0) {
       return NextResponse.json(
-        { error: 'Нельзя удалить крой: есть выдачи швеям' },
+        { error: 'Нельзя удалить крои: есть выдачи швеям' },
         { status: 409 }
       );
     }
@@ -44,7 +44,7 @@ export async function POST(req: Request) {
 
     if (packaging && packaging.length > 0) {
       return NextResponse.json(
-        { error: 'Нельзя удалить крой: есть записи упаковки' },
+        { error: 'Нельзя удалить крои: есть записи упаковки' },
         { status: 409 }
       );
     }

@@ -14,30 +14,16 @@ export default async function Print30x20Page({
 
   const supabase = await createClient();
 
-  // Получаем пачку
+  // Берём актуальные данные из cut_bundles (после редактирования пачки — новая версия)
   const { data: bundleRow } = await supabase
     .from('cut_bundles')
-    .select('id, bundle_no, product_id, products(display)')
+    .select('id, bundle_no, cut_name, color, size, product_id, products(display)')
     .eq('bundle_no', bundleNo)
     .maybeSingle();
 
-  // Получаем позицию (cut_items) связанную с пачкой для color/size
-  let color = '';
-  let size = '';
-  
-  if (bundleRow?.id) {
-    const { data: itemRow } = await supabase
-      .from('cut_items')
-      .select('color, size')
-      .eq('bundle_id', bundleRow.id)
-      .maybeSingle();
-    
-    color = itemRow?.color ?? '';
-    size = itemRow?.size ?? '';
-  }
-
-  const model = (bundleRow as any)?.products?.display ?? '';
-  const line2 = [model, color, size].filter(Boolean).join('/');
+  const model = (bundleRow as any)?.products?.display ?? (bundleRow as any)?.cut_name ?? '';
+  const color = (bundleRow as any)?.color ?? '';
+  const size = (bundleRow as any)?.size ?? '';
 
   return (
     <html>
@@ -47,15 +33,26 @@ export default async function Print30x20Page({
         <style>{`
           @page { size: 30mm 20mm; margin: 0; }
           body { margin: 0; font-family: Arial, sans-serif; }
-          .wrap { width: 30mm; height: 20mm; padding: 1mm; box-sizing: border-box; }
+          .wrap { width: 30mm; height: 20mm; padding: 1mm; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; }
           .l1 { font-size: 12pt; font-weight: 700; line-height: 1.0; white-space: nowrap; }
-          .l2 { font-size: 7pt; line-height: 1.05; margin-top: 1mm; overflow: hidden; }
+          .l2wrap { font-size: 7pt; line-height: 1.15; margin-top: 1mm; overflow: hidden; }
+          .l2model { font-size: 9pt; font-weight: 600; }
+          .l2size { font-size: 14pt; font-weight: 700; }
         `}</style>
       </head>
       <body>
         <div className="wrap">
           <div className="l1">№ {bundleNo}</div>
-          <div className="l2">{line2}</div>
+          <div className="l2wrap">
+            {model && <span className="l2model">{model}</span>}
+            {(color || size) && (
+              <>
+                {model && ' '}
+                {color}{color && size ? ' / ' : ''}
+                <span className="l2size">{size}</span>
+              </>
+            )}
+          </div>
         </div>
         <script
           dangerouslySetInnerHTML={{

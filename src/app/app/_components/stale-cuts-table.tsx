@@ -76,7 +76,7 @@ export function StaleCutsTable({ cuts, staleDays }: Props) {
             {cuts.length === 0 && (
               <tr>
                 <td className="p-3 text-gray-500" colSpan={6}>
-                  Таких кроев нет — отлично.
+                  Таких кроёв нет — отлично.
                 </td>
               </tr>
             )}

@@ -15,11 +15,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const { cut_id, cut_name, cutter_employee_id, note } = body as {
+  const { cut_id, cut_name, cutter_employee_id, note, counterparty_id } = body as {
     cut_id?: string;
     cut_name?: string;
     cutter_employee_id?: string;
     note?: string | null;
+    counterparty_id?: string | null;
   };
 
   // Валидация cut_id
@@ -37,13 +38,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "cutter_employee_id is required" }, { status: 400 });
   }
 
+  const updatePayload: Record<string, unknown> = {
+    cut_name: cut_name.trim(),
+    cutter_employee_id: cutter_employee_id.trim(),
+    note: typeof note === "string" && note.trim() ? note.trim() : null,
+  };
+  if (counterparty_id !== undefined) {
+    updatePayload.counterparty_id = counterparty_id === "" || counterparty_id === null ? null : counterparty_id;
+  }
+
   const { error } = await supabase
     .from("cuts")
-    .update({
-      cut_name: cut_name.trim(),
-      cutter_employee_id: cutter_employee_id.trim(),
-      note: typeof note === "string" && note.trim() ? note.trim() : null,
-    })
+    .update(updatePayload)
     .eq("id", cut_id.trim());
 
   if (error) {

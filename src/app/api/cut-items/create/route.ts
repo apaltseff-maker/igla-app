@@ -25,13 +25,14 @@ export async function POST(req: Request) {
   const { data: prof } = await supabase.from('profiles').select('org_id').single();
   if (!prof?.org_id) return NextResponse.json({ error: 'no_org' }, { status: 400 });
 
-  // cut_date и cutter_employee_id из cuts
+  // cut_date и cutter_employee_id из cuts (если даты нет — подставляем сегодня)
   const { data: cut } = await supabase
     .from('cuts')
     .select('cut_date, cutter_employee_id')
     .eq('id', cut_id)
     .single();
-  if (!cut?.cut_date) return NextResponse.json({ error: 'cut_not_found' }, { status: 400 });
+  if (!cut) return NextResponse.json({ error: 'Крои не найдены' }, { status: 400 });
+  const cutDate = cut.cut_date ?? new Date().toISOString().slice(0, 10);
 
   // product.display для cut_name (артикул)
   const { data: product } = await supabase
@@ -62,7 +63,7 @@ export async function POST(req: Request) {
       org_id: prof.org_id,
       cut_id,
       bundle_no,
-      cut_date: cut.cut_date,
+      cut_date: cutDate,
       cutter_employee_id: cut.cutter_employee_id || null,
       product_id,
       cut_name,

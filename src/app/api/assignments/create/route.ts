@@ -57,7 +57,22 @@ export async function POST(req: Request) {
 
   if (sErr) return NextResponse.json({ error: "Швея с таким кодом не найдена" }, { status: 400 });
 
-  // 4) вставить выдачу (триггер 1.4 не даст превысить qty_total)
+  // 4) суммарно по пачке нельзя выдать больше чем накроили
+  const { data: existingAsg, error: asgListErr } = await supabase
+    .from("sewing_assignments")
+    .select("qty")
+    .eq("bundle_id", bundle.id);
+
+  if (asgListErr) return NextResponse.json({ error: asgListErr.message }, { status: 400 });
+
+  const assignedTotal = (existingAsg ?? []).reduce((s: number, r: any) => s + Number(r.qty ?? 0), 0);
+  const qtyTotal = Number(bundle.qty_total ?? 0);
+  if (assignedTotal + qty > qtyTotal) {
+    return NextResponse.json({
+      error: `В пачке накроено ${qtyTotal} шт., уже выдано ${assignedTotal}. Нельзя выдать ещё ${qty} (сумма ${assignedTotal + qty} > ${qtyTotal}).`,
+    }, { status: 409 });
+  }
+
   const { error: insErr } = await supabase.from("sewing_assignments").insert({
     org_id,
     bundle_id: bundle.id,

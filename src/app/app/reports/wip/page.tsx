@@ -25,7 +25,9 @@ export default async function WipReportPage() {
     supabase.rpc("sewing_wip"),
   ]);
 
+  const which = e1 ? "bundles_not_assigned" : e2 ? "sewing_wip" : null;
   let rpcError: string | null = e1?.message || e2?.message || null;
+  if (rpcError && which) rpcError = `[${which}] ${rpcError}`;
 
   let filteredNotAssigned: any[] = [];
   let filteredWip: any[] = [];
@@ -67,7 +69,7 @@ export default async function WipReportPage() {
     <>
       {rpcError && (
         <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Не удалось загрузить отчёт: {rpcError}. Примени миграцию <code className="text-xs">20250130_fix_sewing_wip_order_by.sql</code> в Supabase (SQL Editor).
+          Не удалось загрузить отчёт: {rpcError}. Открой Supabase → SQL Editor и выполни скрипт <code className="text-xs">20250204_wip_report_both_functions.sql</code> (пересоздаёт оба RPC).
         </div>
       )}
       <WipReportClient notAssigned={filteredNotAssigned} wip={filteredWip} />

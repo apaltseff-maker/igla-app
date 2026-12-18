@@ -42,7 +42,7 @@ export async function POST(req: Request) {
   // Verify invoice belongs to org
   const { data: invoice, error: eInv } = await supabase
     .from("invoices")
-    .select("id, org_id, status")
+    .select("id, org_id, status, paid_amount")
     .eq("id", invoice_id)
     .single();
 
@@ -297,16 +297,27 @@ export async function POST(req: Request) {
   const new_planned = Math.round((planned_total + other_total) * 100) / 100;
   const new_final = Math.round((final_total + other_total) * 100) / 100;
 
-  // Use planned or final based on invoice.basis
-  const current = invoice.status === "waiting_payment" ? new_planned : new_final;
+  // Use planned or final based on invoice status: пока не было оплат — план, после оплат — факт
+  const paidNow = Number((invoice as any).paid_amount ?? 0);
+  const current = paidNow > 0 || !(invoice.status === "waiting_payment" || invoice.status === "draft") ? new_final : new_planned;
+
+  // Пересчёт статуса оплаты под новую сумму
+  let newStatus: string | null = null;
+  if (invoice.status === "part_paid" || invoice.status === "paid" || paidNow > 0) {
+    if (paidNow <= 0) newStatus = "waiting_payment";
+    else newStatus = paidNow >= current - 0.005 ? "paid" : "part_paid";
+  }
+
+  const upd: Record<string, unknown> = {
+    planned_amount: new_planned,
+    final_amount: new_final,
+    current_amount: current,
+  };
+  if (newStatus) upd.status = newStatus;
 
   const { error: eInvUpd } = await supabase
     .from("invoices")
-    .update({
-      planned_amount: new_planned,
-      final_amount: new_final,
-      current_amount: current,
-    })
+    .update(upd)
     .eq("id", invoice_id)
     .eq("org_id", org_id);
 

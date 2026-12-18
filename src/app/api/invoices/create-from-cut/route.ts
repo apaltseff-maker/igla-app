@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     .single();
 
   if (eCut || !cut) {
-    return NextResponse.json({ error: "Крой не найден" }, { status: 404 });
+    return NextResponse.json({ error: "Крои не найдены" }, { status: 404 });
   }
   if (cut.org_id !== org_id) {
     return NextResponse.json({ error: "Нет доступа" }, { status: 403 });
@@ -72,12 +72,15 @@ export async function POST(req: Request) {
     }
   }
 
-  // Проверяем, есть ли уже счёт по этому крою (upsert логика)
+  // Проверяем, есть ли уже активный (не аннулированный) счёт по этому крою (upsert логика)
   const { data: existing } = await supabase
     .from("invoices")
-    .select("id")
+    .select("id, status, paid_amount")
     .eq("cut_id", cut_id)
     .eq("org_id", org_id)
+    .neq("status", "void")
+    .order("id", { ascending: false })
+    .limit(1)
     .maybeSingle();
 
   // Берём preview (planned/final/defect) по (product,color)
@@ -136,11 +139,12 @@ export async function POST(req: Request) {
   if (existing?.id) {
     // Обновляем существующий invoice
     invoice_id = existing.id;
+    const paidExist = Number((existing as any).paid_amount ?? 0);
 
     const updateData: any = {
       planned_amount: planned_total,
       final_amount: final_total,
-      current_amount: planned_total,
+      current_amount: paidExist > 0 ? final_total : planned_total,
     };
 
     // Обновляем counterparty_id только если он пришёл (не null)
@@ -152,7 +156,12 @@ export async function POST(req: Request) {
     if (!allow_incomplete_prices) {
       updateData.issue_date = new Date().toISOString().slice(0, 10);
       updateData.basis = "planned";
-      updateData.status = "waiting_payment"; // Переводим из draft в waiting_payment
+      const total = updateData.current_amount as number;
+      if (paidExist > 0) {
+        updateData.status = paidExist >= total - 0.005 ? "paid" : "part_paid";
+      } else {
+        updateData.status = "waiting_payment"; // Переводим из draft в waiting_payment
+      }
     }
 
     const { error: eInvUpd } = await supabase

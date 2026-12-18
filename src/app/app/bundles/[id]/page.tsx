@@ -103,7 +103,7 @@ export default async function BundlePage({
 
         <div className="flex items-center gap-3 text-sm">
           <Link className="underline" href={`/app/cuts/${bundle.cut_id}`}>
-            Открыть крой
+            Открыть крои
           </Link>
         </div>
       </div>

@@ -49,7 +49,7 @@ export default async function CutBundlesPage({ params }: { params: Promise<{ id:
       .eq('cut_id', cutId);
 
     if (itemsErr) throw new Error(itemsErr.message);
-    if (!items || items.length === 0) throw new Error('Нет позиций кроя');
+    if (!items || items.length === 0) throw new Error('Нет позиций кроёв');
 
     // check which items already have bundles (via bundle_items)
     const { data: existing } = await supabase
@@ -181,9 +181,9 @@ export default async function CutBundlesPage({ params }: { params: Promise<{ id:
     <main className="p-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">Пачки кроя</h1>
+          <h1 className="text-2xl font-semibold">Пачки кроёв</h1>
           <div className="text-sm text-gray-600">
-            Крой: {cut.cut_date} {cut.cut_name ? `• ${cut.cut_name}` : ''}
+            Крои: {cut.cut_date} {cut.cut_name ? `• ${cut.cut_name}` : ''}
           </div>
         </div>
         <div className="flex gap-3">

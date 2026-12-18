@@ -85,6 +85,25 @@ export default function PackagingJournalClient() {
     router.refresh();
   }
 
+  async function updateQty(eventId: string, packed_qty: number, defect_qty: number) {
+    const res = await fetch("/api/packaging/update", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_id: eventId, packed_qty, defect_qty }),
+    });
+    const j = await res.json();
+    if (!res.ok) {
+      alert(j?.error ?? "Ошибка сохранения");
+      return;
+    }
+    setRows((prev) =>
+      prev.map((r) =>
+        r.event_id === eventId ? { ...r, packed_qty, defect_qty } : r
+      )
+    );
+    router.refresh();
+  }
+
   return (
     <div className="rounded-lg border border-border p-4">
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
@@ -139,6 +158,8 @@ export default function PackagingJournalClient() {
               rows.map((r) => {
                 const rate = r.rate_override ?? r.product_base_rate ?? 0;
                 const amount = (r.packed_qty ?? 0) * Number(rate || 0);
+                const packed = r.packed_qty ?? 0;
+                const defect = r.defect_qty ?? 0;
                 return (
                   <tr key={r.event_id} className="border-b border-border hover:bg-muted/30">
                     <td className="py-2 pr-3">{new Date(r.ts).toLocaleString()}</td>
@@ -148,8 +169,48 @@ export default function PackagingJournalClient() {
                     <td className="py-2 pr-3">
                       {r.sewer_name ? `${r.sewer_name}${r.sewer_code ? ` (${r.sewer_code})` : ""}` : "—"}
                     </td>
-                    <td className="py-2 pr-3 text-right">{r.packed_qty}</td>
-                    <td className="py-2 pr-3 text-right">{r.defect_qty}</td>
+                    <td className="py-2 pr-3 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={packed}
+                        className="w-14 h-7 text-right rounded border border-border px-1 text-[12px] bg-background"
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                          setRows((prev) =>
+                            prev.map((row) =>
+                              row.event_id === r.event_id ? { ...row, packed_qty: v } : row
+                            )
+                          );
+                        }}
+                        onBlur={() => updateQty(r.event_id, packed, defect)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                        }}
+                      />
+                    </td>
+                    <td className="py-2 pr-3 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={defect}
+                        className="w-14 h-7 text-right rounded border border-border px-1 text-[12px] bg-background"
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                          setRows((prev) =>
+                            prev.map((row) =>
+                              row.event_id === r.event_id ? { ...row, defect_qty: v } : row
+                            )
+                          );
+                        }}
+                        onBlur={() => updateQty(r.event_id, packed, defect)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                        }}
+                      />
+                    </td>
                     <td className="py-2 pr-3 text-right">{rate ? String(rate) : "—"}</td>
                     <td className="py-2 pr-3 text-right">{amount ? amount.toFixed(0) : "0"}</td>
                     <td className="py-2 text-right">

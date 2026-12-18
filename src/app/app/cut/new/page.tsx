@@ -110,13 +110,13 @@ export default async function CutNewPage() {
   return (
     <main className="p-6 space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Крой — создать пачку</h1>
+        <h1 className="text-2xl font-semibold">Крои — создать пачку</h1>
         <a className="text-sm underline" href="/app">Назад</a>
       </div>
 
       <form action={createBundle} className="border rounded-lg p-4 grid gap-3 max-w-xl">
         <label className="grid gap-1">
-          <span className="text-sm">Дата кроя</span>
+          <span className="text-sm">Дата кроёв</span>
           <input type="date" name="cut_date" className="border rounded px-3 py-2" defaultValue={todayStr} required />
         </label>
 
@@ -146,7 +146,7 @@ export default async function CutNewPage() {
         </label>
 
         <label className="grid gap-1">
-          <span className="text-sm">Название кроя (например: 1, 2)</span>
+          <span className="text-sm">Название кроёв (например: 1, 2)</span>
           <input name="cut_name" className="border rounded px-3 py-2" />
         </label>
 

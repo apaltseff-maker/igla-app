@@ -48,6 +48,8 @@ type Row = {
   rate_final: number | null;
   base_rate: number | null;
   effective_rate: number | null;
+
+  has_packaging?: boolean;
 };
 
 function startsWithCI(a: string, b: string) {
@@ -182,8 +184,10 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
       if (!res.ok) return alert(body?.error || `Ошибка (status ${res.status})`);
 
       setQty(0);
-      await loadLookup(bundleNo);
-      await loadRows(bundleNo);
+      setBundleNo("");
+      setLookup(null);
+      setLookupErr(null);
+      await loadRows("");
       router.refresh();
     } finally {
       setBusy(false);
@@ -219,6 +223,28 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
       return true;
     });
   }, [rows, f]);
+
+  async function deleteRow(assignment_id: string) {
+    if (!confirm("Удалить выдачу швее?")) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/assignments/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignment_id }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(body?.error || `Ошибка (status ${res.status})`);
+        return;
+      }
+      await loadLookup(bundleNo);
+      await loadRows(bundleNo);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function updateRow(assignment_id: string, patch: { qty?: number; sewer_code?: string }) {
     const res = await fetch("/api/assignments/update", {
@@ -367,11 +393,12 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
             <col className="w-[55px]" />   {/* Осталось */}
             <col className="w-[75px]" />   {/* Расценка */}
             <col className="w-[90px]" />   {/* Партия */}
+            <col className="w-[80px]" />   {/* Действия */}
           </colgroup>
           <thead className="bg-bg">
             <tr>
               <th className="px-2 py-1.5 text-left font-semibold">Дата</th>
-              <th className="px-2 py-1.5 text-left font-semibold">Крой</th>
+              <th className="px-2 py-1.5 text-left font-semibold">Крои</th>
               <th className="px-2 py-1.5 text-left font-semibold">Пачка</th>
               <th className="px-2 py-1.5 text-left font-semibold">Швея</th>
               <th className="px-2 py-1.5 text-left font-semibold">Артикул / цвет / размер</th>
@@ -380,6 +407,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
               <th className="px-2 py-1.5 text-right font-semibold">Ост</th>
               <th className="px-2 py-1.5 text-right font-semibold">Ставка</th>
               <th className="px-2 py-1.5 text-left font-semibold">Партия</th>
+              <th className="px-2 py-1.5 text-left font-semibold">Действия</th>
             </tr>
 
             {/* фильтры */}
@@ -414,13 +442,14 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
               <th className="px-1 py-1">
                 <input className="h-7 w-full rounded-lg border border-border px-1.5 text-xs" value={f.party} onChange={e=>setF(v=>({...v,party:e.target.value}))} />
               </th>
+              <th className="px-1 py-1" />
             </tr>
           </thead>
 
           <tbody className="bg-card">
             {rowsErr && (
               <tr>
-                <td colSpan={10} className="px-2 py-2 text-danger">
+                <td colSpan={11} className="px-2 py-2 text-danger">
                   {rowsErr}
                 </td>
               </tr>
@@ -440,8 +469,10 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
 
                 <td className="px-2 py-1.5">
                   <select
-                    className="h-7 w-full rounded-lg border border-border px-1 text-xs bg-card"
+                    className="h-7 w-full rounded-lg border border-border px-1 text-xs bg-card disabled:opacity-60 disabled:cursor-not-allowed"
                     value={r.sewer_code}
+                    disabled={r.has_packaging}
+                    title={r.has_packaging ? "Нельзя: уже есть упаковка по этой выдаче" : undefined}
                     onChange={(e) => updateRow(r.assignment_id, { sewer_code: e.target.value })}
                   >
                     {sewers.map((s) => (
@@ -497,12 +528,24 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
                 </td>
 
                 <td className="px-2 py-1.5 whitespace-nowrap">{r.party_no}</td>
+
+                <td className="px-2 py-1.5">
+                  <button
+                    type="button"
+                    className="text-red-600 font-bold px-1 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={r.has_packaging ? "Нельзя: уже есть упаковка по этой выдаче" : "Удалить выдачу"}
+                    disabled={r.has_packaging || busy}
+                    onClick={() => deleteRow(r.assignment_id)}
+                  >
+                    Удалить
+                  </button>
+                </td>
               </tr>
             ))}
 
             {shown.length === 0 && !rowsErr && (
               <tr>
-                <td colSpan={10} className="px-2 py-3 text-muted">
+                <td colSpan={11} className="px-2 py-3 text-muted">
                   Нет выдач (или фильтры всё отфильтровали)
                 </td>
               </tr>

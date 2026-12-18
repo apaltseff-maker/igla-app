@@ -23,5 +23,21 @@ export async function POST(req: Request) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
-  return NextResponse.json({ ok: true, rows: data ?? [] });
+  const rows = (data ?? []) as { bundle_id: string; sewer_employee_id: string }[];
+  if (rows.length === 0) return NextResponse.json({ ok: true, rows: [] });
+
+  const pairs = [...new Set(rows.map((r) => `${r.bundle_id}:${r.sewer_employee_id}`))];
+  const bundleIds = [...new Set(rows.map((r) => r.bundle_id))];
+  const { data: pkg } = await supabase
+    .from("packaging_events")
+    .select("bundle_id, sewer_employee_id")
+    .in("bundle_id", bundleIds);
+
+  const packagingSet = new Set((pkg ?? []).map((p: any) => `${p.bundle_id}:${p.sewer_employee_id}`));
+  const rowsWithFlag = rows.map((r: any) => ({
+    ...r,
+    has_packaging: packagingSet.has(`${r.bundle_id}:${r.sewer_employee_id}`),
+  }));
+
+  return NextResponse.json({ ok: true, rows: rowsWithFlag });
 }

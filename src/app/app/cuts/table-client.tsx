@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { formatRUDate } from "@/lib/format";
@@ -14,13 +15,31 @@ type CutRow = {
   note: string | null;
 };
 
-export default function CutsTableClient({ cuts }: { cuts: CutRow[] }) {
+type Props = {
+  cuts: CutRow[];
+  totalCount: number;
+  currentPage: number;
+  totalPages: number;
+  pageSize: number;
+  searchParams: Record<string, string>;
+};
+
+function buildPageUrl(sp: Record<string, string>, page: number): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) {
+    if (v) params.set(k, v);
+  }
+  params.set("page", String(page));
+  return `/app/cuts?${params.toString()}`;
+}
+
+export default function CutsTableClient({ cuts, totalCount, currentPage, totalPages, pageSize, searchParams }: Props) {
   const router = useRouter();
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   async function handleDelete(cut_id: string) {
     const ok = confirm(
-      "Удалить этот крой? (Если есть движение — удаление будет запрещено)"
+      "Удалить эти крои? (Если есть движение — удаление будет запрещено)"
     );
     if (!ok) return;
 
@@ -49,14 +68,7 @@ export default function CutsTableClient({ cuts }: { cuts: CutRow[] }) {
     <div className="border border-border rounded-xl overflow-hidden">
       <table className="w-full text-[13px]">
         <colgroup>
-          <col className="w-[80px]" />   {/* Дата */}
-          <col className="w-[120px]" />  {/* Закройщик */}
-          <col />                        {/* Название (резиновая) */}
-          <col className="w-[65px]" />   {/* Кол-во */}
-          <col className="w-[100px]" />  {/* Статус */}
-          <col className="w-[150px]" />  {/* Примечание */}
-          <col className="w-[70px]" />   {/* Открыть */}
-          <col className="w-[70px]" />   {/* Удалить */}
+          <col className="w-[80px]" /><col className="w-[120px]" /><col /><col className="w-[65px]" /><col className="w-[100px]" /><col className="w-[150px]" /><col className="w-[70px]" /><col className="w-[70px]" />
         </colgroup>
         <thead className="bg-bg">
           <tr>
@@ -121,6 +133,35 @@ export default function CutsTableClient({ cuts }: { cuts: CutRow[] }) {
           )}
         </tbody>
       </table>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between gap-4 px-3 py-2 border-t border-border bg-bg text-[13px]">
+          <span className="text-muted">
+            Показано {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, totalCount)} из {totalCount}
+          </span>
+          <div className="flex gap-2">
+            {currentPage > 1 && (
+              <Link
+                href={buildPageUrl(searchParams, currentPage - 1)}
+                className="px-3 py-1 rounded border border-border hover:bg-muted/50"
+              >
+                ← Назад
+              </Link>
+            )}
+            <span className="px-2 py-1">
+              Стр. {currentPage} из {totalPages}
+            </span>
+            {currentPage < totalPages && (
+              <Link
+                href={buildPageUrl(searchParams, currentPage + 1)}
+                className="px-3 py-1 rounded border border-border hover:bg-muted/50"
+              >
+                Вперёд →
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,8 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { BackButton } from '@/components/BackButton';
 import { EnsureProfileBlock } from '../../_components/ensure-profile-block';
+import { CreateCutSubmit } from './create-cut-submit';
+import { CounterpartySelectWithAdd } from './counterparty-select';
 
 export default async function CutCreatePage() {
   const supabase = await createClient();
@@ -18,21 +20,24 @@ export default async function CutCreatePage() {
   if (!profile || !profile.org_id) {
     return (
       <EnsureProfileBlock
-        title="Создать ID кроя"
-        description="Чтобы создать крой, нужно создать организацию для вашего аккаунта."
+        title="Создать ID кроёв"
+        description="Чтобы создать крои, нужно создать организацию для вашего аккаунта."
       />
     );
   }
   const role = (profile.role ?? '').toString().toLowerCase();
   if (role && !['admin', 'cutter'].includes(role)) redirect('/app');
 
-  const { data: cutters } = await supabase
-    .from('employees')
-    .select('id, code, full_name')
-    .eq('org_id', profile.org_id)
-    .eq('active', true)
-    .eq('role', 'cutter')
-    .order('code', { ascending: true });
+  const [{ data: cutters }, { data: counterparties }] = await Promise.all([
+    supabase
+      .from('employees')
+      .select('id, code, full_name')
+      .eq('org_id', profile.org_id)
+      .eq('active', true)
+      .eq('role', 'cutter')
+      .order('code', { ascending: true }),
+    supabase.from('counterparties').select('id, name').eq('org_id', profile.org_id).eq('active', true).order('name'),
+  ]);
 
   async function createCut(formData: FormData) {
     'use server';
@@ -42,8 +47,9 @@ export default async function CutCreatePage() {
     const cut_name = String(formData.get('cut_name') || '').trim();
     const note = String(formData.get('note') || '').trim();
     const cutter_employee_id = String(formData.get('cutter_employee_id') || '').trim();
+    const counterparty_id = String(formData.get('counterparty_id') || '').trim() || null;
 
-    if (!cut_name) throw new Error('Название кроя обязательно');
+    if (!cut_name) throw new Error('Название обязательно');
     if (!cutter_employee_id) throw new Error('Сотрудник (закройщик) обязателен');
 
     const { data: user } = await supabase.auth.getUser();
@@ -64,12 +70,13 @@ export default async function CutCreatePage() {
         cut_name,
         note: note || null,
         cutter_employee_id,
+        counterparty_id: counterparty_id || null,
       })
       .select('id')
       .single();
 
     if (error) throw new Error(error.message);
-    if (!data?.id) throw new Error('Не удалось создать крой — попробуй ещё раз');
+    if (!data?.id) throw new Error('Не удалось создать — попробуй ещё раз');
 
     const { redirect } = await import('next/navigation');
     redirect(`/app/cuts/${data.id}`);
@@ -83,18 +90,18 @@ export default async function CutCreatePage() {
   return (
     <main className="p-6 space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Крой — создать ID</h1>
+        <h1 className="text-2xl font-semibold">Крои — создать ID</h1>
         <BackButton />
       </div>
 
       <form action={createCut} className="border rounded-lg p-4 grid gap-3 max-w-xl">
         <label className="grid gap-1">
-          <span className="text-sm">Дата кроя</span>
+          <span className="text-sm">Дата кроёв</span>
           <input type="date" name="cut_date" className="border rounded px-3 py-2" defaultValue={todayStr} required />
         </label>
 
         <label className="grid gap-1">
-          <span className="text-sm">Название кроя (например 1, 2) *</span>
+          <span className="text-sm">Название кроёв (например 1, 2) *</span>
           <input name="cut_name" className="border rounded px-3 py-2" required />
         </label>
 
@@ -110,12 +117,14 @@ export default async function CutCreatePage() {
           </select>
         </label>
 
+        <CounterpartySelectWithAdd counterparties={(counterparties ?? []).map((c: any) => ({ id: c.id, name: c.name }))} />
+
         <label className="grid gap-1">
           <span className="text-sm">Примечание</span>
           <input name="note" className="border rounded px-3 py-2" />
         </label>
 
-        <button className="rounded bg-black text-white py-2 w-fit px-4">Создать</button>
+        <CreateCutSubmit />
       </form>
     </main>
   );

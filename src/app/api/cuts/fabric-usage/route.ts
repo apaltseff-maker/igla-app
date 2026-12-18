@@ -33,7 +33,7 @@ export async function GET(req: Request) {
     .single();
 
   if (eCut || !cut || cut.org_id !== org_id) {
-    return NextResponse.json({ error: "Крой не найден" }, { status: 404 });
+    return NextResponse.json({ error: "Крои не найдены" }, { status: 404 });
   }
 
   // Get usage with fabric details
@@ -91,7 +91,7 @@ export async function POST(req: Request) {
     .single();
 
   if (eCut || !cut || cut.org_id !== org_id) {
-    return NextResponse.json({ error: "Крой не найден" }, { status: 404 });
+    return NextResponse.json({ error: "Крои не найдены" }, { status: 404 });
   }
 
   // Verify fabric belongs to org
@@ -120,7 +120,7 @@ export async function POST(req: Request) {
   const currentCount = existingUsage?.length || 0;
 
   if (!isUpdate && currentCount >= 10) {
-    return NextResponse.json({ error: "Максимум 10 разных тканей на крой" }, { status: 400 });
+    return NextResponse.json({ error: "Максимум 10 разных тканей на крои" }, { status: 400 });
   }
 
   // Get old rolls_used for movement reversal
@@ -201,7 +201,7 @@ export async function POST(req: Request) {
       meters_delta: null,
       total_cost: null,
       cost_per_meter: null,
-      notes: `Расход на крой ${cut_id}`,
+      notes: `Расход на крои ${cut_id}`,
     });
 
     // Update balance

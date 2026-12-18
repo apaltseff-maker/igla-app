@@ -2,6 +2,7 @@ import dynamic from 'next/dynamic';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { TableSkeleton } from '../_components/table-skeleton';
+import { BumpRatesButton } from './bump-rates';
 
 const ExcelUploadClient = dynamic(() => import('./excel-upload-client'), {
   loading: () => <span className="text-sm text-muted">…</span>,
@@ -161,7 +162,14 @@ export default async function ProductsPage() {
       </form>
 
       <section className="space-y-2">
-        <div className="font-medium">Список</div>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="font-medium">Список</div>
+          <BumpRatesButton
+            products={(products || [])
+              .filter((p: any) => p.active)
+              .map((p: any) => ({ id: p.id as string, display: p.display as string, base_rate: p.base_rate as number | null }))}
+          />
+        </div>
         {error && <div className="text-sm text-red-600">{error.message}</div>}
 
         <ProductsTableClient products={(products || []) as any} />
@@ -169,7 +177,7 @@ export default async function ProductsPage() {
         <p className="text-xs text-gray-500">
           Кликните на "Модель" или "Расценка" для редактирования. Сохранение по Enter или при потере фокуса.
           <br />
-          Удаление = деактивация, чтобы не ломать историю (крой/упаковка).
+          Удаление = деактивация, чтобы не ломать историю (крои/упаковка).
         </p>
       </section>
     </main>

@@ -45,9 +45,8 @@ export async function POST(req: Request) {
 
   const patch: any = {};
 
-  // смена швеи по коду
+  // смена швеи по коду — запрещена, если по этой выдаче уже есть упаковка
   if (sewer_code) {
-    // запретим смену швеи, если уже есть упаковка на старую швею по этой пачке
     const { count, error: cntErr } = await supabase
       .from("packaging_events")
       .select("id", { count: "exact", head: true })
@@ -71,9 +70,8 @@ export async function POST(req: Request) {
     patch.sewer_employee_id = sewer.id;
   }
 
-  // изменение qty
+  // изменение qty (разрешено и при наличии упаковки; qty должно быть >= уже упакованного по этой выдаче)
   if (typeof qty === "number") {
-    // если уменьшаем qty ниже уже закрытого этой швее — запрет
     const { data: pk, error: pkErr } = await supabase
       .from("packaging_events")
       .select("packed_qty, defect_qty")
@@ -87,7 +85,35 @@ export async function POST(req: Request) {
       0
     );
     if (qty < closed) {
-      return NextResponse.json({ error: `Нельзя поставить qty меньше закрытого (${closed})` }, { status: 409 });
+      return NextResponse.json({
+        error: `Количество не может быть меньше уже упакованного по этой выдаче (${closed}). Введите ≥ ${closed}`,
+      }, { status: 409 });
+    }
+
+    // суммарно по пачке выдано не больше чем накроили
+    const { data: bundleRow, error: bundleErr } = await supabase
+      .from("cut_bundles")
+      .select("qty_total")
+      .eq("id", asg.bundle_id)
+      .single();
+    if (bundleErr || !bundleRow) return NextResponse.json({ error: "Пачка не найдена" }, { status: 400 });
+
+    const { data: allAsg, error: allAsgErr } = await supabase
+      .from("sewing_assignments")
+      .select("id, qty")
+      .eq("bundle_id", asg.bundle_id);
+
+    if (allAsgErr) return NextResponse.json({ error: allAsgErr.message }, { status: 400 });
+
+    const qtyTotal = Number(bundleRow.qty_total ?? 0);
+    const totalAssigned = (allAsg ?? []).reduce(
+      (sum: number, r: any) => sum + (r.id === assignment_id ? qty : Number(r.qty ?? 0)),
+      0
+    );
+    if (totalAssigned > qtyTotal) {
+      return NextResponse.json({
+        error: `В пачке накроено ${qtyTotal} шт. Сумма выдач не может быть больше (сейчас будет ${totalAssigned}).`,
+      }, { status: 409 });
     }
 
     patch.qty = qty;

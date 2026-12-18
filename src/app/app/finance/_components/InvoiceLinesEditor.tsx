@@ -278,7 +278,7 @@ export function InvoiceLinesEditor({ invoiceId, orgId, mode = "full", onTotalsCh
       {/* Work lines (from cut) */}
       {mode !== "extrasOnly" && workLines.length > 0 && (
         <section className="space-y-2">
-          <h2 className="text-[14px] font-medium">Работы (по крою)</h2>
+          <h2 className="text-[14px] font-medium">Работы (по кроям)</h2>
           <div className="border border-border rounded-xl overflow-hidden bg-white">
             <table className="w-full text-[13px]">
               <thead className="bg-muted/40">

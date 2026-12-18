@@ -17,6 +17,7 @@ const navItems = [
 const financeItems = [
   { href: "/app/finance/to-invoice", label: "Выставить счёт", icon: "📝" },
   { href: "/app/finance/invoices", label: "Счета", icon: "📄" },
+  { href: "/app/finance/counterparties", label: "Сводка по контрагентам", icon: "📊" },
 ];
 
 const refItems = [
@@ -41,12 +42,22 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           {/* Logo */}
           <div className="p-4 border-b border-border">
             <Link href="/app" className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-[var(--radius-sm)] bg-primary flex items-center justify-center">
-                <span className="text-primary-contrast font-bold text-sm">AP</span>
+              <div className="w-9 h-9 rounded-[var(--radius-sm)] flex items-center justify-center shrink-0 bg-[#2c2416]">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="gold-needle" x1="12" y1="4" x2="12" y2="20" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#e8c547" />
+                      <stop offset="0.5" stopColor="#d4af37" />
+                      <stop offset="1" stopColor="#b8860b" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="12" cy="5" r="2.8" fill="url(#gold-needle)" stroke="#c9a227" strokeWidth="0.8" />
+                  <line x1="12" y1="7.9" x2="12" y2="19.8" stroke="url(#gold-needle)" strokeWidth="2" strokeLinecap="round" />
+                </svg>
               </div>
-              <div>
-                <div className="font-semibold text-text">Atelier Portal</div>
-                <div className="text-xs text-muted">Управление цехом</div>
+              <div className="min-w-0">
+                <div className="font-semibold text-text leading-tight">Золотая Игла</div>
+                <div className="text-xs text-muted">учёт швейного производства</div>
               </div>
             </Link>
           </div>
@@ -103,6 +114,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     </div>
     );
   } catch (error: any) {
+    // redirect()/notFound() в Next.js реализованы через исключение с полем digest.
+    // Их нельзя глотать — иначе пользователь увидит "Ошибка загрузки: NEXT_REDIRECT" вместо редиректа на /login.
+    if (typeof error?.digest === "string" && (error.digest === "NEXT_REDIRECT" || error.digest.startsWith("NEXT_REDIRECT;") || error.digest.startsWith("NEXT_HTTP_ERROR_FALLBACK"))) {
+      throw error;
+    }
     console.error("AppLayout error:", error);
     // Возвращаем простую страницу вместо redirect в catch
     return (

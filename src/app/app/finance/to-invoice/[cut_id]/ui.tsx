@@ -370,12 +370,17 @@ export function CreateInvoiceClient({
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.key} className="hover:bg-muted/50 transition">
+              <tr
+                key={r.key}
+                className="hover:bg-blue-50/80 transition cursor-pointer"
+                title="Открыть карту кроёв (сколько штук какого размера накроили)"
+                onClick={() => router.push(`/app/cuts/${cut.id}`)}
+              >
                 <td className="px-3 py-2">{r.product_display}</td>
                 <td className="px-3 py-2">{r.color || <span className="text-muted-foreground">—</span>}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{r.planned_qty}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{r.final_qty}</td>
-                <td className="px-3 py-2 text-right">
+                <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                   <input
                     className="h-8 w-full rounded-md border border-border px-2 text-[13px] text-right tabular-nums"
                     value={r.priceStr}
@@ -392,7 +397,7 @@ export function CreateInvoiceClient({
             {rows.length === 0 ? (
               <tr>
                 <td className="px-3 py-6 text-muted-foreground" colSpan={6}>
-                  Нет строк для счёта (проверь, есть ли пачки в этом крое).
+                  Нет строк для счёта (проверь, есть ли пачки в этих кроях).
                 </td>
               </tr>
             ) : null}
