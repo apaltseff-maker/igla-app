@@ -65,8 +65,8 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
   }
 
   return (
-    <div className="border border-border rounded-xl overflow-hidden">
-      <table className="w-full text-[13px]">
+    <div className="border border-border rounded-xl overflow-x-auto">
+      <table className="w-full min-w-[880px] text-[13px]">
         <colgroup>
           <col className="w-[80px]" /><col className="w-[120px]" /><col /><col className="w-[65px]" /><col className="w-[100px]" /><col className="w-[150px]" /><col className="w-[70px]" /><col className="w-[70px]" />
         </colgroup>

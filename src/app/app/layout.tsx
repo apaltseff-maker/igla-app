@@ -12,6 +12,7 @@ const navItems = [
   { href: "/app/packaging/journal", label: "Журнал упаковки", icon: "📊" },
   { href: "/app/reports/wip", label: "В работе", icon: "🔄" },
   { href: "/app/payroll", label: "ЗП швей", icon: "💰" },
+  { href: "/app/analytics", label: "Аналитика", icon: "📈" },
 ];
 
 const financeItems = [

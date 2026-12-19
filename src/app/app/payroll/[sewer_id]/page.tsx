@@ -52,8 +52,8 @@ export default async function PayrollDetailsPage({
 
       {error && <div className="text-sm text-danger">{error.message}</div>}
 
-      <div className="border border-border rounded-xl overflow-hidden">
-        <table className="w-full text-[13px]">
+      <div className="border border-border rounded-xl overflow-x-auto">
+        <table className="w-full min-w-[720px] text-[13px]">
           <colgroup>
             <col className="w-[90px]" />  {/* № пачки */}
             <col />                        {/* Артикул (резиновая) */}

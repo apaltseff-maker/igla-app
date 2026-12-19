@@ -100,8 +100,8 @@ export default function WipReportClient({
           </span>
         </div>
 
-        <div className="border border-border rounded-xl overflow-hidden">
-          <table className="w-full text-[13px]">
+        <div className="border border-border rounded-xl overflow-x-auto">
+          <table className="w-full min-w-[720px] text-[13px]">
             <colgroup>
               <col className="w-[80px]" />
               <col className="w-[100px]" />
@@ -211,8 +211,8 @@ export default function WipReportClient({
           </span>
         </div>
 
-        <div className="border border-border rounded-xl overflow-hidden">
-          <table className="w-full text-[13px]">
+        <div className="border border-border rounded-xl overflow-x-auto">
+          <table className="w-full min-w-[720px] text-[13px]">
             <colgroup>
               <col className="w-[140px]" />
               <col className="w-[70px]" />

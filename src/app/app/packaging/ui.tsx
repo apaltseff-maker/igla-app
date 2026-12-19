@@ -186,10 +186,10 @@ export default function PackagingClient() {
       {/* Шаг 1: ввод партии */}
       <div className="border border-border rounded-xl p-4 bg-card shadow-soft">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-3 items-end">
-          <label className="grid gap-1">
+          <label className="grid gap-1 min-w-0">
             <span className="text-sm font-medium text-text">Номер партии</span>
             <input
-              className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+              className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
               value={partyNo}
               onChange={(e) => setPartyNo(e.target.value)}
               placeholder="123454-12"
@@ -233,10 +233,10 @@ export default function PackagingClient() {
 
             {/* Ввод количества */}
             <div className="grid grid-cols-2 sm:grid-cols-[140px_140px_140px_1fr] gap-3 items-end">
-              <label className="grid gap-1">
+              <label className="grid gap-1 min-w-0">
                 <span className="text-sm font-medium text-text">Упаковано</span>
                 <input
-                  className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+                  className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm text-right tabular-nums focus:border-accent focus:ring-2 focus:ring-accent/20"
                   type="number"
                   min={0}
                   value={packed || ""}
@@ -244,10 +244,10 @@ export default function PackagingClient() {
                 />
               </label>
 
-              <label className="grid gap-1">
+              <label className="grid gap-1 min-w-0">
                 <span className="text-sm font-medium text-text">Брак</span>
                 <input
-                  className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+                  className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm text-right tabular-nums focus:border-accent focus:ring-2 focus:ring-accent/20"
                   type="number"
                   min={0}
                   value={defect || ""}
@@ -255,10 +255,10 @@ export default function PackagingClient() {
                 />
               </label>
 
-              <label className="grid gap-1">
+              <label className="grid gap-1 min-w-0">
                 <span className="text-sm font-medium text-text">Ставка</span>
                 <input
-                  className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+                  className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm text-right tabular-nums focus:border-accent focus:ring-2 focus:ring-accent/20"
                   type="number"
                   min={0}
                   step="0.01"
@@ -313,8 +313,8 @@ export default function PackagingClient() {
         </button>
       </div>
 
-      <div className="border border-border rounded-xl overflow-hidden">
-        <table className="w-full text-[13px]">
+      <div className="border border-border rounded-xl overflow-x-auto">
+        <table className="w-full min-w-[860px] text-[13px]">
           <colgroup>
             <col className="w-[80px]" />   {/* Дата */}
             <col className="w-[100px]" />  {/* № партии */}

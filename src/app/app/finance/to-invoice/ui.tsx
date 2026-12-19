@@ -77,8 +77,8 @@ export function ToInvoiceClient({ rows }: { rows: Row[] }) {
         </div>
       </div>
 
-      <div className="border border-border rounded-xl overflow-hidden bg-white">
-        <table className="w-full text-[13px]">
+      <div className="border border-border rounded-xl overflow-x-auto bg-white">
+        <table className="w-full min-w-[720px] text-[13px]">
           <thead className="bg-muted/40">
             <tr className="text-left">
               <th className="px-3 py-2 font-medium w-[110px]">Дата</th>

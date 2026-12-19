@@ -477,7 +477,7 @@ export function SettingsClient({
           </button>
         </div>
 
-        <div className="border border-border rounded-xl overflow-hidden">
+        <div className="border border-border rounded-xl overflow-x-auto">
           <table className="w-full text-[13px] bg-white">
             <thead className="bg-muted/40">
               <tr className="text-left">

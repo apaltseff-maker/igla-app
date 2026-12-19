@@ -305,11 +305,11 @@ export function CreateInvoiceClient({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <div className="text-[12px] text-muted-foreground">Контрагент</div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 min-w-0">
             <select
-              className="h-9 flex-1 rounded-md border border-border px-3 text-[13px] bg-white"
+              className="h-9 flex-1 min-w-0 rounded-md border border-border px-3 text-[13px] bg-white"
               value={counterpartyId}
               onChange={(e) => setCounterpartyId(e.target.value)}
             >
@@ -330,7 +330,7 @@ export function CreateInvoiceClient({
           </div>
         </div>
 
-        <div className="md:col-span-2 flex gap-3 items-end justify-end">
+        <div className="md:col-span-2 flex flex-wrap gap-3 items-end justify-end">
           <div className="text-[13px] text-muted-foreground">
             План: <span className="text-foreground tabular-nums">{totalPlannedQty}</span> шт ·{" "}
             <span className="text-foreground tabular-nums">{n2(totalPlanned)}</span>
@@ -356,8 +356,8 @@ export function CreateInvoiceClient({
         </div>
       ) : null}
 
-      <div className="border border-border rounded-xl overflow-hidden bg-white">
-        <table className="w-full text-[13px]">
+      <div className="border border-border rounded-xl overflow-x-auto bg-white">
+        <table className="w-full min-w-[860px] text-[13px]">
           <thead className="bg-muted/40">
             <tr className="text-left">
               <th className="px-3 py-2 font-medium">Артикул</th>
@@ -447,7 +447,7 @@ export function CreateInvoiceClient({
       {/* Modal: Add Counterparty */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-xl shadow-lg w-full max-w-md mx-4 p-5 space-y-4">
+          <div className="bg-white rounded-xl shadow-lg w-full max-w-md mx-4 p-5 space-y-4 max-h-[90vh] overflow-auto">
             <div className="flex items-center justify-between">
               <div className="text-[16px] font-semibold">Добавить контрагента</div>
               <button

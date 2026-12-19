@@ -303,7 +303,7 @@ export default async function AppHomePage() {
 
       {/* Топ швей */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="border border-border rounded-xl bg-white overflow-hidden">
+        <section className="border border-border rounded-xl bg-white overflow-x-auto">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
             <div className="font-semibold">Топ швей за месяц</div>
             <Link className="text-[12px] text-amber-700 hover:underline" href="/app/payroll">
@@ -344,7 +344,7 @@ export default async function AppHomePage() {
           </table>
         </section>
 
-        <section className="border border-border rounded-xl bg-white overflow-hidden">
+        <section className="border border-border rounded-xl bg-white overflow-x-auto">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
             <div className="font-semibold">Топ швей за год</div>
             <span className="text-[12px] text-muted-foreground">с {formatRUDate(yearStart)}</span>
@@ -386,7 +386,7 @@ export default async function AppHomePage() {
 
       {/* Закройщики и модели */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="border border-border rounded-xl bg-white overflow-hidden">
+        <section className="border border-border rounded-xl bg-white overflow-x-auto">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
             <div className="font-semibold">Закройщики за месяц</div>
             <span className="text-[12px] text-muted-foreground">с {formatRUDate(monthStart)}</span>
@@ -422,7 +422,7 @@ export default async function AppHomePage() {
           </table>
         </section>
 
-        <section className="border border-border rounded-xl bg-white overflow-hidden">
+        <section className="border border-border rounded-xl bg-white overflow-x-auto">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
             <div className="font-semibold">Топ моделей за месяц</div>
             <span className="text-[12px] text-muted-foreground">по упаковке</span>
@@ -456,7 +456,7 @@ export default async function AppHomePage() {
       </div>
 
       {/* Динамика за 14 дней */}
-      <section className="border border-border rounded-xl bg-white overflow-hidden">
+      <section className="border border-border rounded-xl bg-white overflow-x-auto">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between flex-wrap gap-2">
           <div className="font-semibold">Динамика за 14 дней</div>
           <div className="flex items-center gap-4 text-[12px] text-muted-foreground">

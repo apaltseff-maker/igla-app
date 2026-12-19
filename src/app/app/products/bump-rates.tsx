@@ -93,10 +93,10 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-[180px_1fr] gap-3 items-end mb-4">
-              <label className="grid gap-1">
+              <label className="grid gap-1 min-w-0">
                 <span className="text-sm">Процент изменения</span>
                 <input
-                  className="border rounded px-3 py-2 text-right tabular-nums"
+                  className="w-full min-w-0 border rounded px-3 py-2 text-right tabular-nums"
                   inputMode="decimal"
                   value={percent}
                   onChange={(e) => setPercent(e.target.value)}

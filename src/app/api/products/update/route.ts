@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { freezePackedBundles } from "@/lib/rate-freeze";
 
 export async function POST(req: Request) {
   const supabase = await createClient();
@@ -27,7 +28,7 @@ export async function POST(req: Request) {
   // Verify product belongs to org
   const { data: product, error: eProd } = await supabase
     .from("products")
-    .select("id, org_id, display")
+    .select("id, org_id, display, base_rate")
     .eq("id", product_id)
     .single();
 
@@ -58,6 +59,22 @@ export async function POST(req: Request) {
 
   if (Object.keys(updateData).length === 0) {
     return NextResponse.json({ error: "Нет полей для обновления" }, { status: 400 });
+  }
+
+  // Если меняется расценка — сначала фиксируем старую расценку у уже упакованных пачек
+  // этой модели (rate_final = старая base_rate), чтобы ЗП за прошлые периоды не пересчиталась.
+  if (updateData.base_rate !== undefined) {
+    const oldRate = Number(product.base_rate ?? 0);
+    const newRate = Number(updateData.base_rate ?? 0);
+    if (oldRate > 0 && newRate !== oldRate) {
+      const freezeRes = await freezePackedBundles(supabase, org_id, new Map([[product_id, oldRate]]));
+      if (freezeRes.error) {
+        return NextResponse.json(
+          { error: `Не удалось зафиксировать старую расценку у упакованных пачек: ${freezeRes.error}` },
+          { status: 500 }
+        );
+      }
+    }
   }
 
   // Update product (trigger will sync cut_bundles.cut_name)

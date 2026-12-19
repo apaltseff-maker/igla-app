@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { freezePackedBundles } from '@/lib/rate-freeze';
 import * as XLSX from 'xlsx';
 
 export async function POST(req: Request) {
@@ -95,6 +96,41 @@ export async function POST(req: Request) {
     const uniqueProducts = Array.from(seen.values());
     if (uniqueProducts.length < products.length) {
       errors.push(`В файле найдены дубликаты по названию — обработано уникальных: ${uniqueProducts.length} из ${products.length}`);
+    }
+
+    // Перед upsert: если у существующей модели меняется расценка, фиксируем старую у
+    // уже упакованных пачек (rate_final = старая base_rate), чтобы прошлая ЗП не пересчиталась.
+    const displays = uniqueProducts.map((p) => p.display);
+    const freezeMap = new Map<string, number>();
+    for (let i = 0; i < displays.length; i += 50) {
+      const part = displays.slice(i, i + 50);
+      const { data: existing, error: eExist } = await supabase
+        .from('products')
+        .select('id, display, base_rate')
+        .eq('org_id', profile.org_id)
+        .in('display', part);
+      if (eExist) {
+        return NextResponse.json({ error: `Не удалось проверить существующие модели: ${eExist.message}` }, { status: 500 });
+      }
+      const existingByDisplay = new Map((existing ?? []).map((p: any) => [String(p.display), p]));
+      for (const p of uniqueProducts.slice(i, i + 50)) {
+        const ex: any = existingByDisplay.get(p.display);
+        if (!ex) continue;
+        const oldRate = Number(ex.base_rate ?? 0);
+        const newRate = Number(p.base_rate ?? 0);
+        if (oldRate > 0 && newRate !== oldRate) {
+          freezeMap.set(String(ex.id), oldRate);
+        }
+      }
+    }
+    if (freezeMap.size > 0) {
+      const freezeRes = await freezePackedBundles(supabase, profile.org_id, freezeMap);
+      if (freezeRes.error) {
+        return NextResponse.json(
+          { error: `Не удалось зафиксировать старые расценки по упакованным пачкам: ${freezeRes.error}` },
+          { status: 500 }
+        );
+      }
     }
 
     // Upsert по (org_id, display): обновляем существующие, добавляем новые

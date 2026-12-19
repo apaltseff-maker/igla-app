@@ -163,7 +163,7 @@ export default async function CutsListPage({
             <input
               name="q"
               defaultValue={q}
-              className="border rounded px-3 py-2"
+              className="w-full min-w-0 border rounded px-3 py-2 h-[42px]"
               placeholder="например: лекси / ткань / 22.01"
             />
           </label>
@@ -173,7 +173,7 @@ export default async function CutsListPage({
             <select
               name="product_id"
               defaultValue={productId}
-              className="border rounded px-3 py-2 bg-white h-[42px]"
+              className="w-full min-w-0 border rounded px-3 py-2 bg-white h-[42px]"
             >
               <option value="">Все модели</option>
               {products.map((p) => (
@@ -189,7 +189,7 @@ export default async function CutsListPage({
             <input
               name="bundle"
               defaultValue={bundle}
-              className="border rounded px-3 py-2"
+              className="w-full min-w-0 border rounded px-3 py-2 h-[42px]"
               placeholder="например: 12345"
               inputMode="numeric"
             />

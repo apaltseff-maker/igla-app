@@ -202,6 +202,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
     const qQtyTotal = f.qtyTotal.trim();
     const qQtyAssigned = f.qtyAssigned.trim();
     const qRem = f.remaining.trim();
+    const qRate = f.rate.trim().replace(",", ".");
     const qParty = f.party.trim().toLowerCase();
     const qBundle = f.bundle.trim().toLowerCase();
 
@@ -217,6 +218,10 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
       if (qQtyTotal && !String(r.qty_total ?? "").includes(qQtyTotal)) return false;
       if (qQtyAssigned && !String(r.assigned_qty ?? "").includes(qQtyAssigned)) return false;
       if (qRem && !String(r.remaining_in_bundle ?? "").includes(qRem)) return false;
+      if (qRate) {
+        const rateStr = String(r.effective_rate ?? "");
+        if (!rateStr.includes(qRate) && Number(rateStr) !== Number(qRate)) return false;
+      }
 
       if (qParty && !String(r.party_no ?? "").toLowerCase().includes(qParty)) return false;
 
@@ -262,7 +267,18 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
     router.refresh();
   }
 
-  async function setBundleRate(bundle_id: string, rate_final: number) {
+  async function setBundleRate(bundle_id: string, rate_final: number, hasPackaging?: boolean) {
+    if (
+      hasPackaging &&
+      !confirm(
+        "По этой пачке уже есть упаковка — ЗП за неё уже рассчитана по текущей ставке.\n" +
+          "Если изменить ставку пачки, сумма ЗП за прошлые периоды по ней пересчитается.\n\n" +
+          "Всё равно изменить ставку?"
+      )
+    ) {
+      await loadRows(bundleNo);
+      return;
+    }
     const res = await fetch("/api/bundles/set-rate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -286,10 +302,10 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
       <div className="border border-border rounded-xl p-4 bg-card shadow-soft">
         <div className="flex flex-wrap gap-3 items-end">
           {/* № пачки */}
-          <label className="flex-shrink-0 grid gap-1 min-w-[140px] lg:min-w-[200px]">
+          <label className="flex-shrink-0 grid gap-1 w-[calc(50%-6px)] sm:w-[200px] min-w-0">
             <span className="text-sm font-medium text-text">№ пачки</span>
             <input
-              className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+              className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
               value={bundleNo}
               onChange={(e) => setBundleNo(e.target.value)}
               placeholder="95900"
@@ -297,18 +313,25 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
           </label>
 
           {/* Швея с автокомплитом */}
-          <div className="flex-1 min-w-[200px] grid gap-1 relative">
-            <span className="text-sm font-medium text-text">Швея (код)</span>
+          <div className="flex-1 min-w-[200px] grid gap-1">
+            <span className="text-sm font-medium text-text">
+              Швея (код)
+              {sewerCode ? (
+                <span className="ml-2 font-normal text-xs text-muted">
+                  выбрано: <b className="text-text">{sewerCode}</b>
+                </span>
+              ) : null}
+            </span>
             <div className="relative">
               <input
-                className="h-10 w-full rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+                className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
                 value={sewerQuery}
                 onChange={(e) => setSewerQuery(e.target.value)}
                 placeholder="код или имя"
               />
 
               {sewerQuery.trim() && filteredSewers.length > 0 && (
-                <div className="absolute left-0 right-0 top-[44px] bg-card border border-border rounded-xl shadow-card z-20 max-h-56 overflow-auto">
+                <div className="absolute left-0 right-0 top-full mt-1 bg-card border border-border rounded-xl shadow-card z-20 max-h-56 overflow-auto">
                   {filteredSewers.slice(0, 20).map((s) => (
                     <button
                       key={s.id}
@@ -325,17 +348,13 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
                 </div>
               )}
             </div>
-            {/* Фиксированная высота под "Выбрано" чтобы не ломать сетку */}
-            <div className="text-xs text-muted h-4">
-              {sewerCode ? <>Выбрано: <b className="text-text">{sewerCode}</b></> : null}
-            </div>
           </div>
 
           {/* Кол-во */}
-          <label className="flex-shrink-0 grid gap-1 min-w-[100px] lg:min-w-[140px]">
+          <label className="flex-shrink-0 grid gap-1 w-[calc(50%-6px)] sm:w-[120px] min-w-0">
             <span className="text-sm font-medium text-text">Кол-во</span>
             <input
-              className="h-10 rounded-xl border border-border bg-card px-3 text-sm focus:border-accent focus:ring-2 focus:ring-accent/20"
+              className="h-10 w-full min-w-0 rounded-xl border border-border bg-card px-3 text-sm text-right tabular-nums focus:border-accent focus:ring-2 focus:ring-accent/20"
               type="number"
               min={0}
               value={qty || ""}
@@ -346,7 +365,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
           {/* Кнопка */}
           <button
             type="button"
-            className="flex-shrink-0 h-10 rounded-xl bg-primary text-primary-contrast font-medium text-sm px-4 disabled:opacity-50 hover:opacity-90 transition-opacity"
+            className="flex-shrink-0 h-10 w-full sm:w-auto rounded-xl bg-primary text-primary-contrast font-medium text-sm px-4 disabled:opacity-50 hover:opacity-90 transition-opacity"
             onClick={submit}
             disabled={busy}
           >
@@ -380,8 +399,8 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
       </div>
 
       {/* Таблица (компактная) */}
-      <div className="border border-border rounded-xl overflow-hidden">
-        <table className="w-full text-[13px]">
+      <div className="border border-border rounded-xl overflow-x-auto">
+        <table className="w-full min-w-[1010px] text-[13px]">
           <colgroup>
             <col className="w-[80px]" />   {/* Дата */}
             <col className="w-[70px]" />   {/* № кроя */}
@@ -469,7 +488,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
 
                 <td className="px-2 py-1.5">
                   <select
-                    className="h-7 w-full rounded-lg border border-border px-1 text-xs bg-card disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="h-7 w-full rounded-lg border border-border px-1 text-xs bg-card disabled:bg-bg disabled:text-text/70 disabled:cursor-not-allowed"
                     value={r.sewer_code}
                     disabled={r.has_packaging}
                     title={r.has_packaging ? "Нельзя: уже есть упаковка по этой выдаче" : undefined}
@@ -521,7 +540,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
                         return;
                       }
                       if (v !== Number(r.effective_rate ?? 0)) {
-                        await setBundleRate(r.bundle_id, v);
+                        await setBundleRate(r.bundle_id, v, r.has_packaging);
                       }
                     }}
                   />

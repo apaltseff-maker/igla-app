@@ -286,7 +286,8 @@ export default function FabricUsageClient({ cutId }: { cutId: string }) {
           Расход ткани не указан. {availableFabrics.length > 0 && "Нажмите \"+ Добавить ткань\" для добавления."}
         </div>
       ) : (
-        <table className="w-full text-sm">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-sm">
           <thead className="bg-muted/20">
             <tr>
               <th className="px-3 py-2 text-left">Ткань</th>
@@ -326,6 +327,7 @@ export default function FabricUsageClient({ cutId }: { cutId: string }) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       {usage.length > 0 && (
