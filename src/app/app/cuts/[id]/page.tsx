@@ -104,10 +104,13 @@ export default async function CutDetailsPage({
   // Сортировка: по названию модели, затем по размеру (XS, S, M, L, XL, потом числа)
   function sizeRank(s: string | null | undefined): number {
     const u = String(s ?? '').trim().toUpperCase();
-    const letterOrder: Record<string, number> = { XS: 0, S: 1, M: 2, L: 3, XL: 4 };
+    const letterOrder: Record<string, number> = {
+      XXS: -2, XS: -1, S: 0, M: 1, L: 2, XL: 3, XXL: 4, XXXL: 5,
+      '2XL': 4, '3XL': 5, '4XL': 6, '5XL': 7,
+    };
     if (letterOrder[u] !== undefined) return letterOrder[u];
-    const num = Number(String(s).replace(/\s/g, ''));
-    return Number.isFinite(num) ? 100 + num : 50;
+    const num = Number(String(s ?? '').replace(/\s/g, '').replace(',', '.'));
+    return Number.isFinite(num) && String(s ?? '').trim() !== '' ? 100 + num : 50;
   }
   const merged = [...itemsList, ...bundlesOnlyList] as any[];
   // Обогащение assigned_qty/packed_qty из таблиц (если RPC вернул нули — миграция не применена или RLS)
@@ -147,10 +150,22 @@ export default async function CutDetailsPage({
     }
   }
   const safeItems = merged.sort((a, b) => {
-    const modelA = (a.product_display ?? a.product_name ?? '').toString().toLowerCase();
-    const modelB = (b.product_display ?? b.product_name ?? '').toString().toLowerCase();
-    if (modelA !== modelB) return modelA.localeCompare(modelB);
-    return sizeRank(a.size) - sizeRank(b.size);
+    const modelA = String(a.product_display ?? a.product_name ?? '').trim();
+    const modelB = String(b.product_display ?? b.product_name ?? '').trim();
+    const cmpModel = modelA.localeCompare(modelB, 'ru', { sensitivity: 'base' });
+    if (cmpModel !== 0) return cmpModel;
+
+    const colorA = String(a.color ?? '').trim();
+    const colorB = String(b.color ?? '').trim();
+    const cmpColor = colorA.localeCompare(colorB, 'ru', { sensitivity: 'base' });
+    if (cmpColor !== 0) return cmpColor;
+
+    const cmpSize = sizeRank(a.size) - sizeRank(b.size);
+    if (cmpSize !== 0) return cmpSize;
+    // при равенстве — по тексту размера, затем по номеру пачки (стабильность)
+    const sizeText = String(a.size ?? '').localeCompare(String(b.size ?? ''), 'ru', { numeric: true });
+    if (sizeText !== 0) return sizeText;
+    return String(a.bundle_no ?? '').localeCompare(String(b.bundle_no ?? ''), 'ru', { numeric: true });
   });
 
   const lastProductId = sp.product_id ?? '';
