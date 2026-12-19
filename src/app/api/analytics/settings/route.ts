@@ -4,16 +4,14 @@ import { createClient } from "@/lib/supabase/server";
 /**
  * Параметры калькулятора себестоимости.
  * Хранятся в public.analytics_settings (одна строка на организацию).
+ * Закройщики входят в окладников — отдельными полями не храним/не считаем.
  * Пока миграция не применена — отвечаем available:false, клиент держит значения в localStorage.
  */
 
 type Settings = {
   rent: number;
-  cutters_count: number;
-  cutter_rate_per_day: number;
   office_salary_month: number;
   overhead_month: number;
-  working_days_month: number | null;
   monthly_volume: number | null;
 };
 
@@ -55,7 +53,7 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from("analytics_settings")
-    .select("rent, cutters_count, cutter_rate_per_day, office_salary_month, overhead_month, working_days_month, monthly_volume")
+    .select("rent, office_salary_month, overhead_month, monthly_volume")
     .eq("org_id", orgId)
     .maybeSingle();
 
@@ -82,11 +80,8 @@ export async function POST(req: Request) {
   const payload: Settings & { org_id: string; updated_at: string } = {
     org_id: orgId,
     rent: nonNeg(body.rent, 0),
-    cutters_count: nonNeg(body.cutters_count, 0),
-    cutter_rate_per_day: nonNeg(body.cutter_rate_per_day, 0),
     office_salary_month: nonNeg(body.office_salary_month, 0),
     overhead_month: nonNeg(body.overhead_month, 0),
-    working_days_month: toNum(body.working_days_month),
     monthly_volume: toNum(body.monthly_volume),
     updated_at: new Date().toISOString(),
   };

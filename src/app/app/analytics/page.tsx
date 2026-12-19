@@ -97,8 +97,10 @@ export default async function AnalyticsPage() {
     }
   }
 
-  // Факт по месяцам: упаковано шт и начислено швеям (кол-во × ставка пачки/модели)
+  // Факт по месяцам: упаковано шт, начислено швеям (кол-во × ставка пачки/модели)
+  // и распределение ФОТ швей по моделям (нужно для пропорционального распределения накладных).
   const factByMonth = new Map<string, { packed: number; amount: number }>();
+  const factByMonthProduct = new Map<string, Map<string, { qty: number; amount: number }>>();
   for (const e of events) {
     const m = String(e.packaged_at ?? "").slice(0, 7);
     if (!m) continue;
@@ -108,18 +110,40 @@ export default async function AnalyticsPage() {
     if (!b) continue;
     const rate =
       b.rate_final ?? (b.product_id ? baseRateByProduct.get(b.product_id) ?? null : null) ?? 0;
+    const amount = qty * rate;
     const cur = factByMonth.get(m) ?? { packed: 0, amount: 0 };
     cur.packed += qty;
-    cur.amount += qty * rate;
+    cur.amount += amount;
     factByMonth.set(m, cur);
+
+    const pid = b.product_id ?? "—";
+    let pm = factByMonthProduct.get(m);
+    if (!pm) {
+      pm = new Map();
+      factByMonthProduct.set(m, pm);
+    }
+    const pc = pm.get(pid) ?? { qty: 0, amount: 0 };
+    pc.qty += qty;
+    pc.amount += amount;
+    pm.set(pid, pc);
   }
+
+  const round2 = (v: number) => Math.round(v * 100) / 100;
 
   const monthFacts: MonthFact[] = months.map((m) => {
     const f = factByMonth.get(m);
+    const pm = factByMonthProduct.get(m);
+    const byProduct: Record<string, { qty: number; amount: number }> = {};
+    if (pm) {
+      for (const [pid, v] of pm) {
+        byProduct[pid] = { qty: v.qty, amount: round2(v.amount) };
+      }
+    }
     return {
       month: m,
       packed: f?.packed ?? 0,
-      amount: Math.round((f?.amount ?? 0) * 100) / 100,
+      amount: round2(f?.amount ?? 0),
+      byProduct,
     };
   });
 

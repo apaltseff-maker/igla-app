@@ -3,13 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 
 export type ProductRate = { id: string; display: string; base_rate: number };
-export type MonthFact = { month: string; packed: number; amount: number };
+export type MonthFact = {
+  month: string;
+  packed: number;
+  amount: number;
+  byProduct: Record<string, { qty: number; amount: number }>;
+};
 
 type Draft = {
   rent: string;
-  cuttersCount: string;
-  cutterRatePerDay: string;
-  workingDays: string;
   officeSalary: string;
   overhead: string;
   monthlyVolume: string;
@@ -17,26 +19,12 @@ type Draft = {
 
 type Parsed = {
   rent: number;
-  cuttersCount: number;
-  cutterRatePerDay: number;
-  workingDays: number;
   officeSalary: number;
   overhead: number;
   monthlyVolume: number | null;
 };
 
-const STORAGE_KEY = "igla.analytics.costParams.v1";
-
-function weekdaysInMonth(year: number, monthIdx0: number): number {
-  let count = 0;
-  const d = new Date(Date.UTC(year, monthIdx0, 1));
-  while (d.getUTCMonth() === monthIdx0) {
-    const wd = d.getUTCDay();
-    if (wd !== 0 && wd !== 6) count++;
-    d.setUTCDate(d.getUTCDate() + 1);
-  }
-  return count;
-}
+const STORAGE_KEY = "igla.analytics.costParams.v2";
 
 function monthTitle(ym: string): string {
   const [y, m] = ym.split("-").map(Number);
@@ -68,13 +56,9 @@ function toNum(s: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function defaultDraft(now: Date): Draft {
-  const wd = weekdaysInMonth(now.getUTCFullYear(), now.getUTCMonth());
+function defaultDraft(): Draft {
   return {
     rent: "7500",
-    cuttersCount: "2",
-    cutterRatePerDay: "4000",
-    workingDays: String(wd),
     officeSalary: "500000",
     overhead: "50000",
     monthlyVolume: "",
@@ -84,9 +68,6 @@ function defaultDraft(now: Date): Draft {
 function parseDraft(d: Draft): Parsed {
   return {
     rent: Math.max(0, toNum(d.rent)),
-    cuttersCount: Math.max(0, toNum(d.cuttersCount)),
-    cutterRatePerDay: Math.max(0, toNum(d.cutterRatePerDay)),
-    workingDays: Math.max(0, toNum(d.workingDays)),
     officeSalary: Math.max(0, toNum(d.officeSalary)),
     overhead: Math.max(0, toNum(d.overhead)),
     monthlyVolume: d.monthlyVolume.trim() === "" ? null : Math.max(0, toNum(d.monthlyVolume)),
@@ -97,15 +78,7 @@ function draftFromStorage(raw: string | null): Draft | null {
   if (!raw) return null;
   try {
     const j = JSON.parse(raw) as Partial<Draft>;
-    const keys: (keyof Draft)[] = [
-      "rent",
-      "cuttersCount",
-      "cutterRatePerDay",
-      "workingDays",
-      "officeSalary",
-      "overhead",
-      "monthlyVolume",
-    ];
+    const keys: (keyof Draft)[] = ["rent", "officeSalary", "overhead", "monthlyVolume"];
     const out = {} as Draft;
     for (const k of keys) {
       if (j[k] === undefined || j[k] === null) return null;
@@ -152,7 +125,7 @@ export function AnalyticsClient({
   products: ProductRate[];
   monthFacts: MonthFact[];
 }) {
-  const [draft, setDraft] = useState<Draft>(() => defaultDraft(new Date()));
+  const [draft, setDraft] = useState<Draft>(() => defaultDraft());
   const [hydrated, setHydrated] = useState(false);
   const [query, setQuery] = useState("");
   const [dbAvailable, setDbAvailable] = useState<boolean | null>(null);
@@ -175,9 +148,6 @@ export function AnalyticsClient({
           const s = j.settings;
           setDraft({
             rent: String(s.rent ?? ""),
-            cuttersCount: String(s.cutters_count ?? ""),
-            cutterRatePerDay: String(s.cutter_rate_per_day ?? ""),
-            workingDays: String(s.working_days_month ?? ""),
             officeSalary: String(s.office_salary_month ?? ""),
             overhead: String(s.overhead_month ?? ""),
             monthlyVolume: s.monthly_volume == null ? "" : String(s.monthly_volume),
@@ -202,11 +172,8 @@ export function AnalyticsClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           rent: parsed.rent,
-          cutters_count: parsed.cuttersCount,
-          cutter_rate_per_day: parsed.cutterRatePerDay,
           office_salary_month: parsed.officeSalary,
           overhead_month: parsed.overhead,
-          working_days_month: parsed.workingDays,
           monthly_volume: parsed.monthlyVolume,
         }),
       });
@@ -241,36 +208,99 @@ export function AnalyticsClient({
   }, [draft, hydrated]);
 
   const p = useMemo(() => parseDraft(draft), [draft]);
-
   const set = (key: keyof Draft) => (v: string) => setDraft((prev) => ({ ...prev, [key]: v }));
 
-  const cuttersMonth = p.cuttersCount * p.cutterRatePerDay * p.workingDays;
-  const fixedMonth = p.rent + cuttersMonth + p.officeSalary + p.overhead;
+  // Закройщики входят в окладников — отдельной строкой не считаются
+  const fixedMonth = p.rent + p.officeSalary + p.overhead;
 
-  const currentMonth = monthFacts[monthFacts.length - 1];
-  const factVolume = currentMonth?.packed ?? 0;
+  // База распределения накладных — последний месяц с фактической упаковкой (обычно текущий).
+  const baseMonth = useMemo(() => {
+    for (let i = monthFacts.length - 1; i >= 0; i--) {
+      if (monthFacts[i].packed > 0) return monthFacts[i];
+    }
+    return null;
+  }, [monthFacts]);
+
+  // Модели, которые шились в базовом месяце.
+  // qty_i — штук по модели, wage_i = qty_i × ставка (ФОТ швей по модели).
+  const mixRows = useMemo(() => {
+    if (!baseMonth) return [] as { id: string; qty: number; wage: number }[];
+    return Object.entries(baseMonth.byProduct).map(([id, v]) => ({
+      id,
+      qty: v.qty,
+      wage: v.amount,
+    }));
+  }, [baseMonth]);
+
+  const mixQty = useMemo(() => mixRows.reduce((s, r) => s + r.qty, 0), [mixRows]);
+  const mixWage = useMemo(() => mixRows.reduce((s, r) => s + r.wage, 0), [mixRows]);
+
+  // План объёма: если задан — масштабируем и количество, и ФОТ швей по моделям.
+  const factVolume = baseMonth?.packed ?? 0;
   const volume = p.monthlyVolume != null ? p.monthlyVolume : factVolume;
-  const overheadPerUnit = volume > 0 ? fixedMonth / volume : null;
+  const hasMix = !!baseMonth && mixQty > 0 && volume > 0;
+  const mixScale = hasMix && factVolume > 0 ? volume / factVolume : 0;
+  const plannedMixQty = mixQty * mixScale;
+  const plannedMixWage = mixWage * mixScale;
 
-  const totalFix = fixedMonth;
-
-  const filteredModels = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = q
-      ? products.filter((m) => m.display.toLowerCase().includes(q))
-      : products;
-    return [...list].sort((a, b) => a.display.localeCompare(b.display, "ru"));
-  }, [products, query]);
+  // Накладные на 1 шт: пропорционально расценке швей (ставке модели).
+  // overhead_i = fixedMonth × (qty_i × rate_i) ÷ Σ(qty × rate) — на дешёвых моделях меньше,
+  // на дорогих больше; Σ по всем моделям месяца = fixedMonth (ровно постоянные затраты).
+  const overheadFor = (rate: number): number | null => {
+    if (!hasMix || plannedMixWage <= 0) return null;
+    return (fixedMonth * rate) / plannedMixWage;
+  };
 
   const avgRate =
     products.length > 0
       ? products.reduce((s, m) => s + m.base_rate, 0) / products.length
       : 0;
 
+  const filteredModels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = q ? products.filter((m) => m.display.toLowerCase().includes(q)) : products;
+    return [...list].sort((a, b) => a.display.localeCompare(b.display, "ru"));
+  }, [products, query]);
+
+  const modelName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of products) map.set(m.id, m.display);
+    return (id: string) => map.get(id) ?? `Модель ${id.slice(0, 8)}…`;
+  }, [products]);
+
   const resetDefaults = () => {
-    setDraft(defaultDraft(new Date()));
+    setDraft(defaultDraft());
     setQuery("");
   };
+
+  // Пример распределения по моделям базового месяца (в масштабе плана)
+  const allocRows = useMemo(() => {
+    if (!hasMix) return [];
+    const rows = mixRows
+      .map((r) => ({
+        id: r.id,
+        name: modelName(r.id),
+        qty: r.qty * mixScale,
+        wage: r.wage * mixScale,
+      }))
+      .filter((r) => r.qty > 0);
+    const totalQty = rows.reduce((s, r) => s + r.qty, 0);
+    const totalWage = rows.reduce((s, r) => s + r.wage, 0);
+    return rows
+      .map((r) => {
+        const rate = r.wage / r.qty;
+        const share = totalWage > 0 ? r.wage / totalWage : 0;
+        const overhead = fixedMonth * share;
+        return {
+          ...r,
+          rate,
+          share,
+          overhead,
+          perUnit: r.qty > 0 ? overhead / r.qty : 0,
+        };
+      })
+      .sort((a, b) => b.rate - a.rate);
+  }, [hasMix, mixRows, mixScale, fixedMonth, modelName]);
 
   return (
     <div className="space-y-4">
@@ -278,24 +308,26 @@ export function AnalyticsClient({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="rounded-xl border border-border bg-white px-4 py-3">
           <div className="text-[12px] text-muted-foreground">Постоянные затраты в месяц</div>
-          <div className="mt-1 text-[20px] font-semibold tabular-nums">{money0(totalFix)} ₽</div>
+          <div className="mt-1 text-[20px] font-semibold tabular-nums">{money0(fixedMonth)} ₽</div>
           <div className="text-[12px] text-muted-foreground">без расценок швей</div>
         </div>
         <div className="rounded-xl border border-border bg-white px-4 py-3">
           <div className="text-[12px] text-muted-foreground">Объём выпуска в месяц</div>
-          <div className="mt-1 text-[20px] font-semibold tabular-nums">
-            {num(volume)} шт
-          </div>
+          <div className="mt-1 text-[20px] font-semibold tabular-nums">{num(volume)} шт</div>
           <div className="text-[12px] text-muted-foreground">
-            {p.monthlyVolume != null ? "задан вручную" : "факт упаковки за текущий месяц"}
+            {p.monthlyVolume != null
+              ? "задан вручную"
+              : baseMonth
+                ? `факт за ${monthTitle(baseMonth.month)}`
+                : "факт упаковки за текущий месяц"}
           </div>
         </div>
         <div className="rounded-xl border border-border bg-white px-4 py-3">
-          <div className="text-[12px] text-muted-foreground">Накладные на 1 шт</div>
+          <div className="text-[12px] text-muted-foreground">Накладные: доля от ФОТ швей</div>
           <div className="mt-1 text-[20px] font-semibold tabular-nums">
-            {overheadPerUnit != null ? `${money(overheadPerUnit)} ₽` : "—"}
+            {hasMix && plannedMixWage > 0 ? `${((fixedMonth / plannedMixWage) * 100).toFixed(1)}%` : "—"}
           </div>
-          <div className="text-[12px] text-muted-foreground">постоянные ÷ объём</div>
+          <div className="text-[12px] text-muted-foreground">постоянные ÷ ФОТ швей за месяц</div>
         </div>
         <div className="rounded-xl border border-border bg-white px-4 py-3">
           <div className="text-[12px] text-muted-foreground">Средняя расценка швей</div>
@@ -311,7 +343,7 @@ export function AnalyticsClient({
             <div>
               <div className="font-semibold">Параметры затрат</div>
               <div className="text-xs text-muted">
-                Сохраняются в браузере. Меняйте — расчёт пересчитается сразу.
+                Сохраняются в базе. Меняйте — расчёт пересчитается сразу.
               </div>
             </div>
             <div className="flex items-center gap-3 flex-wrap">
@@ -352,7 +384,7 @@ export function AnalyticsClient({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <NumField label="Аренда, ₽/мес" value={draft.rent} onChange={set("rent")} suffix="₽" />
             <NumField
-              label="Окладники, ₽/мес"
+              label="Окладники (включая закройщиков), ₽/мес"
               value={draft.officeSalary}
               onChange={set("officeSalary")}
               suffix="₽"
@@ -363,33 +395,15 @@ export function AnalyticsClient({
               onChange={set("overhead")}
               suffix="₽"
             />
-            <NumField
-              label="Закройщиков, чел."
-              value={draft.cuttersCount}
-              onChange={set("cuttersCount")}
-              suffix="чел."
-            />
-            <NumField
-              label="Закройщик, ₽/день"
-              value={draft.cutterRatePerDay}
-              onChange={set("cutterRatePerDay")}
-              suffix="₽/день"
-            />
-            <NumField
-              label="Рабочих дней в месяце"
-              value={draft.workingDays}
-              onChange={set("workingDays")}
-              suffix="дн."
-            />
             <div className="sm:col-span-2">
               <NumField
-                label="Объём выпуска в месяц (пусто — берём факт упаковки за текущий месяц)"
+                label="Объём выпуска в месяц (пусто — берём факт упаковки за последний месяц)"
                 value={draft.monthlyVolume}
                 onChange={set("monthlyVolume")}
                 suffix="шт"
               />
               <div className="mt-1 text-xs text-muted">
-                Факт текущего месяца: {num(factVolume)} шт{" "}
+                Факт за {baseMonth ? monthTitle(baseMonth.month) : "текущий месяц"}: {num(factVolume)} шт{" "}
                 {p.monthlyVolume == null && factVolume > 0 ? (
                   <button
                     type="button"
@@ -413,14 +427,7 @@ export function AnalyticsClient({
               <span className="tabular-nums">{money0(p.rent)} ₽</span>
             </div>
             <div className="flex justify-between gap-3 py-2">
-              <span className="text-muted">
-                Закройщики: {num(p.cuttersCount)} чел. × {money0(p.cutterRatePerDay)} ₽ ×{" "}
-                {num(p.workingDays)} дн.
-              </span>
-              <span className="tabular-nums">{money0(cuttersMonth)} ₽</span>
-            </div>
-            <div className="flex justify-between gap-3 py-2">
-              <span className="text-muted">Окладники</span>
+              <span className="text-muted">Окладники (включая закройщиков)</span>
               <span className="tabular-nums">{money0(p.officeSalary)} ₽</span>
             </div>
             <div className="flex justify-between gap-3 py-2">
@@ -429,22 +436,27 @@ export function AnalyticsClient({
             </div>
             <div className="flex justify-between gap-3 py-2 font-semibold">
               <span>Итого постоянные</span>
-              <span className="tabular-nums">{money0(totalFix)} ₽</span>
+              <span className="tabular-nums">{money0(fixedMonth)} ₽</span>
             </div>
           </div>
 
           <div className="mt-4 rounded-lg bg-bg border border-border p-3 text-sm">
-            <div className="font-semibold mb-1">Формула себестоимости</div>
+            <div className="font-semibold mb-1">Как распределяются накладные</div>
             <div className="text-muted">
-              Себестоимость 1 шт = расценка швеи + постоянные затраты ÷ объём выпуска.
-              {overheadPerUnit != null && volume > 0 ? (
+              Накладные распределяются{" "}
+              <b className="text-text">пропорционально расценке швей</b>: у дешёвых моделей (футболки)
+              накладные на 1 шт меньше, у дорогих (жакеты, куртки) — больше. Все накладные на 1 шт по
+              модели = постоянные затраты × (её расценка ÷ сумма расценок всех выпущенных за месяц
+              штук).
+              {hasMix && plannedMixWage > 0 ? (
                 <>
                   {" "}
-                  Сейчас накладные на 1 шт = {money(totalFix)} ÷ {num(volume)} ={" "}
-                  <b className="text-text">{money(overheadPerUnit)} ₽</b>.
+                  Сейчас: {money0(fixedMonth)} ₽ ÷ {money0(plannedMixWage)} ₽ (ФОТ швей за месяц) ={" "}
+                  <b className="text-text">{((fixedMonth / plannedMixWage) * 100).toFixed(1)}%</b>{" "}
+                  от расценки. В сумме по всем моделям месяца это ровно {money0(fixedMonth)} ₽.
                 </>
               ) : (
-                " Укажите объём выпуска (или дождитесь факта упаковки), чтобы посчитать накладные на 1 шт."
+                " Пока нет данных упаковки за месяц — распределение появится, когда будет выпуск."
               )}
             </div>
           </div>
@@ -457,7 +469,7 @@ export function AnalyticsClient({
           <div>
             <div className="font-semibold">Себестоимость пошива по моделям</div>
             <div className="text-xs text-muted">
-              Расценка швей — из справочника «Модели»; накладные — общие для всех.
+              Расценка швей — из справочника «Модели»; накладные — пропорционально расценке.
             </div>
           </div>
           <input
@@ -480,17 +492,18 @@ export function AnalyticsClient({
             </thead>
             <tbody className="bg-card">
               {filteredModels.map((m) => {
-                const cost = m.base_rate + (overheadPerUnit ?? 0);
+                const oh = overheadFor(m.base_rate);
+                const cost = m.base_rate + (oh ?? 0);
                 const share = cost > 0 ? (m.base_rate / cost) * 100 : null;
                 return (
                   <tr key={m.id} className="border-t border-border hover:bg-bg/50">
                     <td className="px-3 py-2">{m.display}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(m.base_rate)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">
-                      {overheadPerUnit != null ? money(overheadPerUnit) : "—"}
+                      {oh != null ? money(oh) : "—"}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums font-semibold">
-                      {overheadPerUnit != null ? money(cost) : "—"}
+                      {oh != null ? money(cost) : "—"}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums text-muted">
                       {share != null ? `${share.toFixed(0)}%` : "—"}
@@ -512,13 +525,81 @@ export function AnalyticsClient({
         </div>
       </section>
 
+      {/* Распределение накладных по фактическому выпуску */}
+      <section className="border border-border rounded-xl bg-card shadow-soft overflow-hidden">
+        <div className="px-4 py-3 border-b border-border">
+          <div className="font-semibold">Распределение накладных по выпуску</div>
+          <div className="text-xs text-muted">
+            {baseMonth
+              ? `Структура выпуска за ${monthTitle(baseMonth.month)}${p.monthlyVolume != null ? " (пересчитана на план объёма)" : ""}. Сумма накладных = ${money0(fixedMonth)} ₽ — ровно постоянные затраты.`
+              : "Нет данных упаковки за последний месяц — распределение станет доступно после выпуска."}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-[13px]">
+            <thead className="bg-bg">
+              <tr>
+                <th className="px-3 py-2 text-left font-semibold">Модель</th>
+                <th className="px-3 py-2 text-right font-semibold">Выпуск, шт</th>
+                <th className="px-3 py-2 text-right font-semibold">Ср. расценка, ₽</th>
+                <th className="px-3 py-2 text-right font-semibold">ФОТ швей, ₽</th>
+                <th className="px-3 py-2 text-right font-semibold">Доля в ФОТ</th>
+                <th className="px-3 py-2 text-right font-semibold">Накладные, ₽</th>
+                <th className="px-3 py-2 text-right font-semibold">Накладные на 1 шт, ₽</th>
+              </tr>
+            </thead>
+            <tbody className="bg-card">
+              {allocRows.map((r) => (
+                <tr key={r.id} className="border-t border-border hover:bg-bg/50">
+                  <td className="px-3 py-2">{r.name}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{num(Math.round(r.qty))}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{money(r.rate)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{money0(r.wage)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-muted">
+                    {(r.share * 100).toFixed(1)}%
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums">{money0(r.overhead)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums font-semibold">
+                    {money(r.perUnit)}
+                  </td>
+                </tr>
+              ))}
+              {allocRows.length > 0 && (
+                <tr className="border-t border-border bg-bg/50 font-semibold">
+                  <td className="px-3 py-2">Итого</td>
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {num(Math.round(allocRows.reduce((s, r) => s + r.qty, 0)))}
+                  </td>
+                  <td className="px-3 py-2" />
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {money0(allocRows.reduce((s, r) => s + r.wage, 0))}
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums">100%</td>
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {money0(allocRows.reduce((s, r) => s + r.overhead, 0))}
+                  </td>
+                  <td className="px-3 py-2" />
+                </tr>
+              )}
+              {allocRows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-3 py-4 text-muted">
+                    Нет моделей в выпуске за базовый месяц.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Факт по месяцам */}
       <section className="border border-border rounded-xl bg-card shadow-soft overflow-hidden">
         <div className="px-4 py-3 border-b border-border">
           <div className="font-semibold">Факт по месяцам</div>
           <div className="text-xs text-muted">
-            Упаковка за последние 6 месяцев. Постоянные рассчитаны по будням (пн–пт) каждого
-            месяца. ФОТ швей = упаковано × ставка пачки/модели.
+            Упаковка за последние 6 месяцев. Постоянные затраты — по текущим параметрам; ФОТ швей =
+            упаковано × ставка пачки/модели.
           </div>
         </div>
         <div className="overflow-x-auto">
@@ -535,11 +616,8 @@ export function AnalyticsClient({
               </tr>
             </thead>
             <tbody className="bg-card">
-              {[...monthFacts].reverse().map((f, idx, arr) => {
-                const [y, m] = f.month.split("-").map(Number);
-                const wd = weekdaysInMonth(y, m - 1);
-                const fixed = p.rent + p.cuttersCount * p.cutterRatePerDay * wd + p.officeSalary + p.overhead;
-                const total = f.amount + fixed;
+              {[...monthFacts].reverse().map((f, idx) => {
+                const total = f.amount + fixedMonth;
                 const has = f.packed > 0;
                 const isCurrent = idx === 0;
                 return (
@@ -552,7 +630,7 @@ export function AnalyticsClient({
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{num(f.packed)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(f.amount)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{money0(fixed)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money0(fixedMonth)}</td>
                     <td className="px-3 py-2 text-right tabular-nums font-semibold">
                       {money(total)}
                     </td>
