@@ -27,11 +27,18 @@ function isoDate(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
-export default function PackagingJournalClient() {
+export type ProductOption = { id: string; display: string };
+
+export default function PackagingJournalClient({
+  products = [],
+}: {
+  products?: ProductOption[];
+}) {
   const router = useRouter();
 
   const [dateFrom, setDateFrom] = useState(() => isoDate(new Date(Date.now() - 7 * 864e5)));
   const [dateTo, setDateTo] = useState(() => isoDate(new Date(Date.now() + 1 * 864e5)));
+  const [productId, setProductId] = useState("");
   const [bundleNo, setBundleNo] = useState("");
   const [sewerEmployeeId, setSewerEmployeeId] = useState("");
 
@@ -39,15 +46,31 @@ export default function PackagingJournalClient() {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  // Список моделей из справочника + те модели, что встретились в загруженных строках
+  // (на случай, если модель неактивна или её нет в справочнике).
+  const modelOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) map.set(p.id, p.display);
+    for (const r of rows) {
+      if (r.product_id && r.product_display && !map.has(r.product_id)) {
+        map.set(r.product_id, r.product_display);
+      }
+    }
+    return [...map.entries()]
+      .map(([id, display]) => ({ id, display }))
+      .sort((a, b) => a.display.localeCompare(b.display, "ru"));
+  }, [products, rows]);
+
   const query = useMemo(() => {
     const sp = new URLSearchParams();
     if (dateFrom) sp.set("date_from", dateFrom);
     if (dateTo) sp.set("date_to", dateTo);
+    if (productId) sp.set("product_id", productId);
     if (bundleNo.trim()) sp.set("bundle_no", bundleNo.trim());
     if (sewerEmployeeId) sp.set("sewer_employee_id", sewerEmployeeId);
     sp.set("limit", "200");
     return sp.toString();
-  }, [dateFrom, dateTo, bundleNo, sewerEmployeeId]);
+  }, [dateFrom, dateTo, productId, bundleNo, sewerEmployeeId]);
 
   async function load() {
     setLoading(true);
@@ -106,7 +129,7 @@ export default function PackagingJournalClient() {
 
   return (
     <div className="rounded-lg border border-border p-4">
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
         <label className="text-[12px]">
           <div className="text-muted-foreground mb-1">С</div>
           <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
@@ -116,6 +139,16 @@ export default function PackagingJournalClient() {
           <div className="text-muted-foreground mb-1">По</div>
           <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
             className="h-9 w-full rounded-md border border-border px-2 text-[13px]" />
+        </label>
+        <label className="text-[12px]">
+          <div className="text-muted-foreground mb-1">Модель</div>
+          <select value={productId} onChange={(e) => setProductId(e.target.value)}
+            className="h-9 w-full rounded-md border border-border px-2 text-[13px] bg-background">
+            <option value="">Все модели</option>
+            {modelOptions.map((m) => (
+              <option key={m.id} value={m.id}>{m.display}</option>
+            ))}
+          </select>
         </label>
         <label className="text-[12px]">
           <div className="text-muted-foreground mb-1">Пачка (bundle_no)</div>
