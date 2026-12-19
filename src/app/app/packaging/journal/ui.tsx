@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 type Row = {
   event_id: string;
@@ -28,17 +29,41 @@ function isoDate(d: Date) {
 }
 
 export type ProductOption = { id: string; display: string };
+export type SewerOption = { id: string; code: string; full_name: string };
+
+/** Поиск модели при вводе: вхождение последнего слова запроса (в любом регистре). */
+function matchModels(list: ProductOption[], raw: string): ProductOption[] {
+  const q = raw.trim().toLowerCase();
+  if (!q) return list;
+  const words = q.split(/\s+/).filter(Boolean);
+  const last = words[words.length - 1];
+  const includesAll = (display: string, parts: string[]) => {
+    const d = display.toLowerCase();
+    return parts.every((p) => d.includes(p));
+  };
+  const starts = list.filter((m) => m.display.toLowerCase().startsWith(last) && includesAll(m.display, words));
+  const mid = list.filter(
+    (m) => !m.display.toLowerCase().startsWith(last) && includesAll(m.display, words)
+  );
+  return [...starts, ...mid];
+}
 
 export default function PackagingJournalClient({
   products = [],
+  sewers = [],
 }: {
   products?: ProductOption[];
+  sewers?: SewerOption[];
 }) {
   const router = useRouter();
 
   const [dateFrom, setDateFrom] = useState(() => isoDate(new Date(Date.now() - 7 * 864e5)));
   const [dateTo, setDateTo] = useState(() => isoDate(new Date(Date.now() + 1 * 864e5)));
   const [productId, setProductId] = useState("");
+  const [productText, setProductText] = useState("");
+  const [productOpen, setProductOpen] = useState(false);
+  const [productActive, setProductActive] = useState(0);
+  const productBoxRef = useRef<HTMLDivElement>(null);
   const [bundleNo, setBundleNo] = useState("");
   const [sewerEmployeeId, setSewerEmployeeId] = useState("");
 
@@ -61,6 +86,21 @@ export default function PackagingJournalClient({
       .sort((a, b) => a.display.localeCompare(b.display, "ru"));
   }, [products, rows]);
 
+  // Что показываем в выпадающем списке: если выбранная модель уже в поле — весь список,
+  // иначе — только подходящие под введённый текст.
+  const selectedModel = useMemo(
+    () => modelOptions.find((m) => m.id === productId) ?? null,
+    [modelOptions, productId]
+  );
+  const productList = useMemo(() => {
+    const text = productText.trim();
+    if (!text || (selectedModel && selectedModel.display === productText)) return modelOptions;
+    return matchModels(modelOptions, text);
+  }, [modelOptions, productText, selectedModel]);
+
+  // Защита от устаревшего ответа, если пользователь быстро меняет фильтры
+  const reqSeqRef = useRef(0);
+
   const query = useMemo(() => {
     const sp = new URLSearchParams();
     if (dateFrom) sp.set("date_from", dateFrom);
@@ -73,17 +113,20 @@ export default function PackagingJournalClient({
   }, [dateFrom, dateTo, productId, bundleNo, sewerEmployeeId]);
 
   async function load() {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErr(null);
     try {
       const res = await fetch(`/api/packaging/journal?${query}`, { cache: "no-store" });
       const j = await res.json();
+      if (seq !== reqSeqRef.current) return;
       if (!res.ok) throw new Error(j?.error ?? "Не удалось загрузить журнал");
       setRows(j.rows ?? []);
     } catch (e: any) {
+      if (seq !== reqSeqRef.current) return;
       setErr(e?.message ?? "Ошибка");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }
 
@@ -91,6 +134,42 @@ export default function PackagingJournalClient({
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
+
+  // Закрытие списка моделей по клику вне поля
+  useEffect(() => {
+    function onDown(e: MouseEvent) {
+      if (productBoxRef.current && !productBoxRef.current.contains(e.target as Node)) {
+        setProductOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, []);
+
+  function pickProduct(m: ProductOption | null) {
+    setProductId(m?.id ?? "");
+    setProductText(m?.display ?? "");
+    setProductOpen(false);
+    setProductActive(0);
+  }
+
+  function onProductKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setProductOpen(true);
+      setProductActive((i) => Math.min(productList.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setProductActive((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const m = productList[Math.min(productActive, productList.length - 1)];
+      if (m) pickProduct(m);
+    } else if (e.key === "Escape") {
+      setProductOpen(false);
+      setProductText(selectedModel?.display ?? "");
+    }
+  }
 
   async function deleteEvent(eventId: string) {
     if (!confirm("Удалить запись упаковки? Она исчезнет из факта и из расчёта ЗП.")) return;
@@ -140,16 +219,62 @@ export default function PackagingJournalClient({
           <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
             className="h-9 w-full rounded-md border border-border px-2 text-[13px]" />
         </label>
-        <label className="text-[12px]">
+        <div className="text-[12px]" ref={productBoxRef}>
           <div className="text-muted-foreground mb-1">Модель</div>
-          <select value={productId} onChange={(e) => setProductId(e.target.value)}
-            className="h-9 w-full rounded-md border border-border px-2 text-[13px] bg-background">
-            <option value="">Все модели</option>
-            {modelOptions.map((m) => (
-              <option key={m.id} value={m.id}>{m.display}</option>
-            ))}
-          </select>
-        </label>
+          <div className="relative">
+            <input
+              value={productText}
+              onChange={(e) => {
+                const v = e.target.value;
+                setProductText(v);
+                setProductOpen(true);
+                setProductActive(0);
+                // стёрли текст или расходится с выбранной — сбрасываем фильтр по модели
+                if (!v.trim() || (selectedModel && v !== selectedModel.display)) setProductId("");
+              }}
+              onFocus={() => setProductOpen(true)}
+              onKeyDown={onProductKeyDown}
+              placeholder="Начните вводить название"
+              autoComplete="off"
+              className="h-9 w-full rounded-md border border-border px-2 pr-7 text-[13px] bg-background"
+            />
+            {productText ? (
+              <button
+                type="button"
+                aria-label="Сбросить модель"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pickProduct(null)}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded hover:bg-muted/50 text-muted-foreground text-[14px] leading-none"
+              >
+                ×
+              </button>
+            ) : null}
+            {productOpen ? (
+              <div className="absolute left-0 right-0 top-full mt-1 bg-card border border-border rounded-xl shadow-card z-20 max-h-56 overflow-auto">
+                {productList.length === 0 ? (
+                  <div className="px-3 py-2 text-[12px] text-muted-foreground">
+                    Модель не найдена
+                  </div>
+                ) : (
+                  productList.map((m, i) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setProductActive(i)}
+                      onClick={() => pickProduct(m)}
+                      className={`w-full text-left px-3 py-1.5 text-[13px] transition ${
+                        i === productActive ? "bg-accent/10 text-accent" : "hover:bg-muted/50"
+                      } ${m.id === productId ? "font-semibold" : ""}`}
+                    >
+                      {m.display}
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
         <label className="text-[12px]">
           <div className="text-muted-foreground mb-1">Пачка (bundle_no)</div>
           <input value={bundleNo} onChange={(e) => setBundleNo(e.target.value)}
@@ -157,10 +282,19 @@ export default function PackagingJournalClient({
             className="h-9 w-full rounded-md border border-border px-2 text-[13px]" />
         </label>
         <label className="text-[12px]">
-          <div className="text-muted-foreground mb-1">Швея (ID)</div>
-          <input value={sewerEmployeeId} onChange={(e) => setSewerEmployeeId(e.target.value)}
-            placeholder="пока ID"
-            className="h-9 w-full rounded-md border border-border px-2 text-[13px]" />
+          <div className="text-muted-foreground mb-1">Швея</div>
+          <select
+            value={sewerEmployeeId}
+            onChange={(e) => setSewerEmployeeId(e.target.value)}
+            className="h-9 w-full rounded-md border border-border px-2 text-[13px] bg-background"
+          >
+            <option value="">Все швеи</option>
+            {sewers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code ? `${s.code} — ` : ""}{s.full_name}
+              </option>
+            ))}
+          </select>
         </label>
       </div>
 
@@ -195,12 +329,36 @@ export default function PackagingJournalClient({
                 const defect = r.defect_qty ?? 0;
                 return (
                   <tr key={r.event_id} className="border-b border-border hover:bg-muted/30">
-                    <td className="py-2 pr-3">{new Date(r.ts).toLocaleString()}</td>
-                    <td className="py-2 pr-3">{r.bundle_no}</td>
+                    <td className="py-2 pr-3 whitespace-nowrap">{new Date(r.ts).toLocaleString()}</td>
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      {r.cut_id ? (
+                        <Link
+                          href={`/app/cuts/${r.cut_id}?bundle_no=${encodeURIComponent(r.bundle_no ?? "")}`}
+                          className="text-accent hover:underline"
+                          title="Открыть карту кроя"
+                        >
+                          {r.bundle_no}
+                        </Link>
+                      ) : (
+                        r.bundle_no
+                      )}
+                    </td>
                     <td className="py-2 pr-3">{r.product_display}</td>
                     <td className="py-2 pr-3">{r.color}</td>
-                    <td className="py-2 pr-3">
-                      {r.sewer_name ? `${r.sewer_name}${r.sewer_code ? ` (${r.sewer_code})` : ""}` : "—"}
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      {r.sewer_employee_id ? (
+                        <Link
+                          href={`/app/payroll/${r.sewer_employee_id}`}
+                          className="text-accent hover:underline"
+                          title="Открыть профиль швеи"
+                        >
+                          {r.sewer_name ? `${r.sewer_name}${r.sewer_code ? ` (${r.sewer_code})` : ""}` : r.sewer_code ?? "Профиль"}
+                        </Link>
+                      ) : r.sewer_name ? (
+                        `${r.sewer_name}${r.sewer_code ? ` (${r.sewer_code})` : ""}`
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td className="py-2 pr-3 text-right">
                       <input
@@ -263,7 +421,7 @@ export default function PackagingJournalClient({
       </div>
 
       <div className="mt-2 text-[11px] text-muted-foreground">
-        Удаление убирает запись из факта и из расчёта ЗП.
+        Удаление убирает запись из факта и из расчёта ЗП. Клик по номеру пачки открывает карту кроя, клик по швее — её профиль.
       </div>
     </div>
   );

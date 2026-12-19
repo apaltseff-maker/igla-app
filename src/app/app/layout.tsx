@@ -11,7 +11,9 @@ const navItems = [
   { href: "/app/packaging", label: "Упаковка", icon: "📋" },
   { href: "/app/packaging/journal", label: "Журнал упаковки", icon: "📊" },
   { href: "/app/reports/wip", label: "В работе", icon: "🔄" },
+  { href: "/app/brigades", label: "Пооперационный пошив", icon: "🧵" },
   { href: "/app/payroll", label: "ЗП швей", icon: "💰" },
+  { href: "/app/sewers", label: "Швеи", icon: "👥" },
   { href: "/app/analytics", label: "Аналитика", icon: "📈" },
 ];
 

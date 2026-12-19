@@ -12,7 +12,7 @@ export default async function CutDetailsPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ product_id?: string; color?: string }>;
+  searchParams: Promise<{ product_id?: string; color?: string; bundle_no?: string }>;
 }) {
   const { id } = await params;
   const sp = await searchParams;
@@ -258,6 +258,7 @@ export default async function CutDetailsPage({
         initialProductId={lastProductId}
         initialColor={lastColor}
         initialItems={safeItems as any[]}
+        highlightBundleNo={sp.bundle_no ? String(sp.bundle_no).trim() : undefined}
       />
     </main>
   );

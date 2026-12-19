@@ -2,9 +2,17 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { formatRUDate } from "@/lib/format";
+import { fetchBrigadeChargesSummary, getOrgId } from "@/lib/brigades-server";
 
 function toISODate(d: Date) {
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${dd}`;
+}
+
+function money(v: number) {
+  return Number(v ?? 0).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export const revalidate = 30;
@@ -27,10 +35,59 @@ export default async function PayrollPage({
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) redirect("/login");
 
-  const { data, error } = await supabase.rpc("payroll_summary", {
-    p_from: from,
-    p_to: to,
-  });
+  const [orgId, { data, error }] = await Promise.all([
+    getOrgId(supabase),
+    supabase.rpc("payroll_summary", {
+      p_from: from,
+      p_to: to,
+    }),
+  ]);
+
+  const brig = orgId
+    ? await fetchBrigadeChargesSummary(supabase, orgId, from, to).catch(() => ({
+        bySewer: new Map<string, { qty: number; amount: number }>(),
+      }))
+    : { bySewer: new Map<string, { qty: number; amount: number }>() };
+
+  type Row = {
+    id: string;
+    label: string;
+    qty: number;
+    amount: number;
+    brigadeQty: number;
+    brigadeAmount: number;
+  };
+  const rows = new Map<string, Row>();
+  for (const r of (data ?? []) as any[]) {
+    const id = String(r.sewer_employee_id);
+    rows.set(id, {
+      id,
+      label: `${r.sewer_code} — ${r.sewer_full_name}`,
+      qty: Number(r.qty_closed ?? 0),
+      amount: Number(r.amount ?? 0),
+      brigadeQty: 0,
+      brigadeAmount: 0,
+    });
+  }
+  for (const [id, v] of brig.bySewer.entries()) {
+    if (v.amount === 0 && v.qty === 0) continue;
+    const cur = rows.get(id);
+    if (cur) {
+      cur.brigadeQty = v.qty;
+      cur.brigadeAmount = v.amount;
+    } else {
+      rows.set(id, {
+        id,
+        label: `Швея ${id.slice(0, 8)}…`,
+        qty: 0,
+        amount: 0,
+        brigadeQty: v.qty,
+        brigadeAmount: v.amount,
+      });
+    }
+  }
+  const list = [...rows.values()].sort((a, b) => b.amount + b.brigadeAmount - (a.amount + a.brigadeAmount));
+  const totalAll = list.reduce((s, r) => s + r.amount + r.brigadeAmount, 0);
 
   return (
     <main className="space-y-4">
@@ -39,6 +96,7 @@ export default async function PayrollPage({
           <h1 className="text-2xl font-semibold">Зарплата швей</h1>
           <div className="text-sm text-gray-600">Период: {formatRUDate(from)} — {formatRUDate(to)}</div>
         </div>
+        <Link className="text-accent hover:underline text-sm" href="/app/sewers">Профили швей →</Link>
       </div>
 
       <form className="flex gap-2 items-end flex-wrap" action="/app/payroll" method="GET">
@@ -58,41 +116,69 @@ export default async function PayrollPage({
       {error && <div className="text-sm text-danger">{error.message}</div>}
 
       <div className="border border-border rounded-xl overflow-x-auto">
-        <table className="w-full min-w-[720px] text-[13px]">
+        <table className="w-full min-w-[760px] text-[13px]">
           <colgroup>
             <col />                        {/* Швея (резиновая) */}
             <col className="w-[100px]" />  {/* Закрыто */}
             <col className="w-[120px]" />  {/* Сумма */}
+            <col className="w-[120px]" />  {/* Бригады */}
+            <col className="w-[120px]" />  {/* Итого */}
             <col className="w-[100px]" />  {/* Открыть */}
           </colgroup>
           <thead className="bg-bg">
             <tr>
               <th className="px-3 py-2 text-left font-semibold">Швея</th>
               <th className="px-3 py-2 text-right font-semibold">Закрыто (шт)</th>
-              <th className="px-3 py-2 text-right font-semibold">Сумма</th>
+              <th className="px-3 py-2 text-right font-semibold">Индивидуально</th>
+              <th className="px-3 py-2 text-right font-semibold">Бригады</th>
+              <th className="px-3 py-2 text-right font-semibold">Итого</th>
               <th className="px-3 py-2 text-left font-semibold"></th>
             </tr>
           </thead>
           <tbody className="bg-card">
-            {(data ?? []).map((r: any) => (
-              <tr key={r.sewer_employee_id} className="border-t border-border hover:bg-bg/50">
-                <td className="px-3 py-2">{r.sewer_code} — {r.sewer_full_name}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{r.qty_closed}</td>
-                <td className="px-3 py-2 text-right tabular-nums font-semibold">{Number(r.amount ?? 0).toFixed(2)}</td>
+            {list.map((r) => (
+              <tr key={r.id} className="border-t border-border hover:bg-bg/50">
                 <td className="px-3 py-2">
-                  <Link className="text-accent hover:underline text-xs" href={`/app/payroll/${r.sewer_employee_id}?from=${from}&to=${to}`}>
+                  <Link href={`/app/payroll/${r.id}`} className="text-accent hover:underline">
+                    {r.label}
+                  </Link>
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{r.qty}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(r.amount)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {r.brigadeAmount !== 0 ? (
+                    <span title={`${r.brigadeQty} шт (с учётом брака не оплачивается)`}>{money(r.brigadeAmount)}</span>
+                  ) : (
+                    <span className="text-muted">—</span>
+                  )}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums font-semibold">{money(r.amount + r.brigadeAmount)}</td>
+                <td className="px-3 py-2">
+                  <Link className="text-accent hover:underline text-xs" href={`/app/payroll/${r.id}?from=${from}&to=${to}`}>
                     Детализация
                   </Link>
                 </td>
               </tr>
             ))}
-            {(data ?? []).length === 0 && (
+            {list.length === 0 && (
               <tr>
-                <td className="px-3 py-3 text-muted" colSpan={4}>Нет данных за период</td>
+                <td className="px-3 py-3 text-muted" colSpan={6}>Нет данных за период</td>
               </tr>
             )}
           </tbody>
+          {list.length > 0 && (
+            <tfoot className="bg-bg border-t border-border">
+              <tr>
+                <td className="px-3 py-2 font-semibold" colSpan={4}>Итого</td>
+                <td className="px-3 py-2 text-right tabular-nums font-semibold text-accent">{money(totalAll)}</td>
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
+      </div>
+      <div className="text-xs text-muted">
+        «Индивидуально» — обычный пошив (упаковка), «Бригады» — начисления пооперационного пошива за дату закрытия пачки.
       </div>
     </main>
   );

@@ -38,12 +38,14 @@ export default function ClientImpl({
   initialProductId,
   initialColor,
   initialItems,
+  highlightBundleNo,
 }: {
   cutId: string;
   products: { id: string; display: string }[];
   initialProductId: string;
   initialColor: string;
   initialItems: any[];
+  highlightBundleNo?: string;
 }) {
   const [items, setItems] = useState<any[]>(initialItems);
 
@@ -71,6 +73,14 @@ export default function ClientImpl({
   const editDropdownRef = useRef<HTMLDivElement>(null);
 
   const rows = useMemo(() => items, [items]);
+
+  // Если пришли из журнала упаковки с номером пачки — прокрутить к её строке
+  useEffect(() => {
+    if (!highlightBundleNo) return;
+    const el = document.getElementById('bundle-highlight');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filteredEditProducts = useMemo(() => {
     const q = editProductQuery.trim().toLowerCase();
@@ -394,11 +404,16 @@ export default function ClientImpl({
               const inBundle = Math.max(0, qty - waste);
               const status = statusForRow(r);
               const isEditing = editingRowKey === rowKey && editingDraft;
+              const isHighlighted =
+                !!highlightBundleNo && String(r.bundle_no ?? '') === highlightBundleNo;
 
               return (
                 <tr
                   key={rowKey}
-                  className={`border-t align-top hover:bg-gray-50 ${isEditing ? 'bg-amber-50/50' : ''}`}
+                  id={isHighlighted ? 'bundle-highlight' : undefined}
+                  className={`border-t align-top hover:bg-gray-50 ${isEditing ? 'bg-amber-50/50' : ''} ${
+                    isHighlighted ? 'bg-amber-100 ring-2 ring-amber-400 ring-inset' : ''
+                  }`}
                 >
                   {/* Модель */}
                   {isEditing && editingDraft ? (
