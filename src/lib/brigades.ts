@@ -3,7 +3,14 @@
 
 export type BrigadeMode = "shares" | "operations";
 
-export type BrigadeOperation = { name: string; rate: number };
+/**
+ * Операция швеи.
+ *  name — название операции;
+ *  rate — итоговая расценка за операцию (₽/изделие) после распределения базовой расценки;
+ *  raw  — исходная («справочная») расценка операции, из которой считался rate (для правки расценок);
+ *  done — сколько изделий по этой операции уже принято (межоперационный учёт).
+ */
+export type BrigadeOperation = { name: string; rate: number; raw?: number; done?: number };
 
 export type BrigadeMemberInput = {
   employee_id: string;
@@ -47,8 +54,24 @@ export type AssignmentMemberView = {
   full_name: string;
   share_pct: number;
   rate_per_unit: number;
+  /** Принято изделий (режим долей; в режиме операций — по операциям в operations выдачи) */
+  done_qty: number;
   operations: BrigadeOperation[] | null;
 };
+
+/** Операция конкретной выдачи (пачки) — снимок из справочника модели или добавленная вручную. */
+export type AssignmentOperationView = {
+  id: string;
+  employee_id: string | null;
+  name: string;
+  rate: number;
+  raw_rate: number;
+  done_qty: number;
+  sort_order: number;
+};
+
+/** Операция справочника модели (product_operations). */
+export type ProductOperation = { name: string; rate: number };
 
 export type AssignmentChargeView = {
   employee_id: string;
@@ -66,6 +89,7 @@ export type AssignmentView = {
   bundle_no: string;
   cut_id: string | null;
   item_cut_name: string | null;
+  product_id: string | null;
   color: string | null;
   size: string | null;
   qty: number;
@@ -78,6 +102,8 @@ export type AssignmentView = {
   closed_at: string | null;
   note: string | null;
   members: AssignmentMemberView[];
+  /** Операции пачки (только для режима «По операциям») */
+  operations: AssignmentOperationView[];
   charges: AssignmentChargeView[];
 };
 
@@ -153,6 +179,56 @@ export function computeShares(mode: BrigadeMode, baseRate: number, members: Brig
 
 export function roundMoney(v: number): number {
   return Math.round((Number.isFinite(v) ? v : 0) * 100) / 100;
+}
+
+/** Операция с исполнителем (для выдачи и для операций конкретной пачки). */
+export type OperationAssignment = {
+  employee_id: string | null;
+  name: string;
+  rate: number;
+  done_qty?: number;
+};
+
+/**
+ * Пропорционально масштабирует расценки операций так, чтобы их сумма равнялась
+ * `targetTotal` (с точностью до копейки, остаток раздаётся по наибольшим дробным частям).
+ */
+export function scaleOperations<T extends { rate: number }>(ops: T[], targetTotal: number): T[] {
+  const scaled = distributeAmount(targetTotal, ops.map((o) => Number(o.rate) || 0));
+  return ops.map((o, i) => ({ ...o, rate: scaled[i] }));
+}
+
+/**
+ * Собирает снимок участниц для режима «По операциям»: расценка швеи — сумма расценок
+ * её операций, доля — пропорционально.
+ */
+export function computeOperationsShares(operations: OperationAssignment[], memberIds: string[]): BrigadeMemberSnapshot[] {
+  const clean = operations
+    .map((o, i) => ({
+      employee_id: o.employee_id || null,
+      name: String(o.name ?? "").trim() || `Операция ${i + 1}`,
+      rate: roundMoney(Number(o.rate) > 0 ? Number(o.rate) : 0),
+    }))
+    .filter((o) => o.name !== "" || o.rate > 0);
+  const total = clean.reduce((s, o) => s + (o.employee_id ? o.rate : 0), 0);
+  return memberIds.map((id) => {
+    const own = clean.filter((o) => o.employee_id === id);
+    const rate = roundMoney(own.reduce((s, o) => s + o.rate, 0));
+    return {
+      employee_id: id,
+      share_pct: total > 0 ? Math.round((rate / total) * 10000) / 100 : 0,
+      rate_per_unit: rate,
+      operations: own.length ? own.map((o) => ({ name: o.name, rate: o.rate })) : null,
+    };
+  });
+}
+
+/** Сумма расценок операций, назначенных конкретной швее. */
+export function memberOperationsTotal(
+  operations: { employee_id?: string | null; rate: number }[] | null | undefined,
+  employeeId: string
+): number {
+  return roundMoney((operations ?? []).reduce((s, o) => s + (o.employee_id === employeeId && Number(o.rate) > 0 ? Number(o.rate) : 0), 0));
 }
 
 export function money(v: number): string {

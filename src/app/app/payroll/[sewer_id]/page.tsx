@@ -610,6 +610,7 @@ export default async function PayrollDetailsPage({
                     <th className="px-3 py-2 text-left font-semibold">Пачка</th>
                     <th className="px-3 py-2 text-left font-semibold">Бригада / модель</th>
                     <th className="px-3 py-2 text-right font-semibold">Расценка</th>
+                    <th className="px-3 py-2 text-right font-semibold">Принято</th>
                     <th className="px-3 py-2 text-right font-semibold">Остаток</th>
                   </tr>
                 </thead>
@@ -617,6 +618,8 @@ export default async function PayrollDetailsPage({
                   {brigadeInWork.map((a) => {
                     const m = a.members.find((x) => x.employee_id === sewer_id);
                     const remaining = a.qty - a.closed_qty - a.defect_qty;
+                    const myOps = a.operations.filter((o) => o.employee_id === sewer_id);
+                    const accepted = myOps.length > 0 ? Math.max(...myOps.map((o) => o.done_qty)) : Number(m?.done_qty ?? 0);
                     return (
                       <tr key={a.id} className="border-t border-border hover:bg-bg/50">
                         <td className="px-3 py-2 tabular-nums">
@@ -635,6 +638,7 @@ export default async function PayrollDetailsPage({
                           {a.brigade_name} · {a.item_cut_name ?? "—"} / {a.color ?? ""} / {a.size ?? ""}
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums">{money(m?.rate_per_unit ?? 0)} ₽/шт</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{accepted > 0 ? `${accepted} шт` : "—"}</td>
                         <td className="px-3 py-2 text-right tabular-nums font-semibold text-accent">{num(remaining)}</td>
                       </tr>
                     );

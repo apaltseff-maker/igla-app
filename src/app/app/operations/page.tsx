@@ -1,0 +1,66 @@
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
+import { getOrgId, loadProductOperations } from "@/lib/brigades-server";
+import OperationsClient from "./ui";
+
+export const dynamic = "force-dynamic";
+
+export default async function OperationsPage() {
+  const supabase = await createClient();
+  const { data: userData } = await supabase.auth.getUser();
+  if (!userData.user) redirect("/login");
+
+  const orgId = await getOrgId(supabase);
+  if (!orgId) redirect("/app");
+
+  const { data: productsRaw } = await supabase
+    .from("products")
+    .select("id, display, base_rate, active")
+    .eq("org_id", orgId)
+    .order("display", { ascending: true });
+
+  const products = ((productsRaw ?? []) as any[])
+    .map((p) => ({
+      id: String(p.id),
+      display: String(p.display ?? ""),
+      base_rate: Number(p.base_rate ?? 0) || 0,
+      active: p.active !== false,
+    }))
+    .filter((p) => p.display.trim() !== "");
+
+  const opsRes = await loadProductOperations(
+    supabase,
+    orgId,
+    products.map((p) => p.id)
+  );
+
+  const initialOps: Record<string, { name: string; rate: number }[]> = {};
+  for (const [pid, ops] of opsRes.map.entries()) {
+    initialOps[pid] = ops.map((o) => ({ name: o.name, rate: o.rate }));
+  }
+
+  return (
+    <main className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-semibold">Операции по моделям</h1>
+        <div className="text-sm text-muted">
+          Справочник операций для пооперационного пошива: для каждой модели — названия операций и расценка за изделие.
+          При выдаче пачки бригаде в режиме «По операциям» список подтягивается отсюда и масштабируется к базовой расценке;
+          дальше внутри конкретной пачки его можно менять, не затрагивая модель.
+        </div>
+      </div>
+
+      {opsRes.missing ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Таблица операций по моделям ещё не создана в базе. Примените миграцию{" "}
+          <b>supabase/migrations/20251221_brigade_operations.sql</b> в Supabase → SQL Editor — после этого справочник
+          можно будет заполнять.
+        </div>
+      ) : null}
+
+      {opsRes.error ? <div className="text-sm text-danger">{opsRes.error}</div> : null}
+
+      <OperationsClient products={products} initialOps={initialOps} available={!opsRes.missing} />
+    </main>
+  );
+}

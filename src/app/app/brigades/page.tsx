@@ -39,6 +39,7 @@ export default async function BrigadesPage() {
     .filter((p) => p.display.trim() !== "");
 
   const missing = brigadesRes.missing || assignsRes.missing;
+  const opsMissing = !missing && assignsRes.opsMissing;
 
   return (
     <main className="space-y-4">
@@ -54,6 +55,14 @@ export default async function BrigadesPage() {
       {missing ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Таблицы бригад ещё не созданы в базе. Примените миграцию <b>supabase/migrations/20251220_brigades.sql</b> в Supabase → SQL Editor.
+        </div>
+      ) : null}
+
+      {opsMissing ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Таблицы операций по моделям и операций выдачи ещё не созданы в базе. Примените миграцию{" "}
+          <b>supabase/migrations/20251221_brigade_operations.sql</b> в Supabase → SQL Editor. Расчёт «По операциям» и
+          межоперационный учёт станут доступны после этого.
         </div>
       ) : null}
 

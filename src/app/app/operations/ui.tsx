@@ -1,0 +1,291 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { money } from "@/lib/brigades";
+
+type ProductRow = { id: string; display: string; base_rate: number; active: boolean };
+type OpRow = { key: string; name: string; rate: string };
+
+function newKey() {
+  return Math.random().toString(36).slice(2);
+}
+
+function num(v: string | number | null | undefined) {
+  return Number(String(v ?? "").replace(",", ".")) || 0;
+}
+
+export default function OperationsClient({
+  products,
+  initialOps,
+  available,
+}: {
+  products: ProductRow[];
+  initialOps: Record<string, { name: string; rate: number }[]>;
+  available: boolean;
+}) {
+  const router = useRouter();
+
+  // начальные операции по моделям (в строковом виде для инпутов), ключи — стабильные
+  const [opsByProduct, setOpsByProduct] = useState<Record<string, OpRow[]>>(() => {
+    const out: Record<string, OpRow[]> = {};
+    for (const p of products) {
+      out[p.id] = (initialOps[p.id] ?? []).map((o) => ({
+        key: newKey(),
+        name: o.name,
+        rate: o.rate > 0 ? String(o.rate) : "",
+      }));
+    }
+    return out;
+  });
+
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [dirty, setDirty] = useState<Record<string, boolean>>({});
+
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return products.filter((p) => !q || p.display.toLowerCase().includes(q));
+  }, [products, filter]);
+
+  const current = products.find((p) => p.id === selectedId) ?? null;
+  const currentOps = selectedId ? opsByProduct[selectedId] ?? [] : [];
+
+  function selectProduct(id: string) {
+    setSelectedId(id);
+    setErr(null);
+    setMsg(null);
+  }
+
+  function addOp(productId: string) {
+    setOpsByProduct((m) => ({
+      ...m,
+      [productId]: [...(m[productId] ?? []), { key: newKey(), name: "", rate: "" }],
+    }));
+    setDirty((d) => ({ ...d, [productId]: true }));
+    setMsg(null);
+  }
+
+  function updateOp(productId: string, key: string, patch: Partial<OpRow>) {
+    setOpsByProduct((m) => ({
+      ...m,
+      [productId]: (m[productId] ?? []).map((o) => (o.key === key ? { ...o, ...patch } : o)),
+    }));
+    setDirty((d) => ({ ...d, [productId]: true }));
+    setMsg(null);
+  }
+
+  function removeOp(productId: string, key: string) {
+    setOpsByProduct((m) => ({
+      ...m,
+      [productId]: (m[productId] ?? []).filter((o) => o.key !== key),
+    }));
+    setDirty((d) => ({ ...d, [productId]: true }));
+    setMsg(null);
+  }
+
+  function removeAll(productId: string) {
+    if (!confirm("Удалить все операции этой модели?")) return;
+    setOpsByProduct((m) => ({ ...m, [productId]: [] }));
+    setDirty((d) => ({ ...d, [productId]: true }));
+    setMsg(null);
+  }
+
+  async function save(productId: string) {
+    setErr(null);
+    setMsg(null);
+    const rows = (opsByProduct[productId] ?? [])
+      .map((o) => ({ name: o.name.trim(), rate: num(o.rate) }))
+      .filter((o) => o.name !== "" || o.rate > 0);
+    for (const o of rows) {
+      if (!o.name) return setErr("У каждой операции должно быть название");
+      if (o.rate < 0) return setErr(`Расценка операции «${o.name}» не может быть отрицательной`);
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/products/operations", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_id: productId, operations: rows }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErr(body?.error || `Ошибка (${res.status})`);
+        return;
+      }
+      setDirty((d) => ({ ...d, [productId]: false }));
+      setMsg(`Сохранено: операций ${rows.length}`);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sum = currentOps.reduce((s, o) => s + num(o.rate), 0);
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[320px_1fr] items-start">
+      {/* Список моделей */}
+      <div className="rounded-xl border border-border bg-card p-3 space-y-2 shadow-soft">
+        <input
+          className="h-9 w-full rounded-lg border border-border bg-background px-2 text-[13px] text-text"
+          placeholder="Поиск модели…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <div className="max-h-[65vh] overflow-y-auto divide-y divide-border">
+          {shown.map((p) => {
+            const cnt = (opsByProduct[p.id] ?? []).length;
+            const s = (opsByProduct[p.id] ?? []).reduce((acc, o) => acc + num(o.rate), 0);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => selectProduct(p.id)}
+                className={`w-full text-left px-2 py-2 rounded-lg text-[13px] transition ${
+                  p.id === selectedId ? "bg-muted/60 font-semibold text-text" : "hover:bg-muted/40"
+                } ${p.active ? "text-text" : "text-muted"}`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="truncate flex-1">{p.display}</span>
+                  {dirty[p.id] ? <span className="text-[10px] text-amber-700">•</span> : null}
+                  <span className="text-[11px] text-muted shrink-0">
+                    {cnt > 0 ? `${cnt} оп. · ${money(s)} ₽` : "нет операций"}
+                  </span>
+                </div>
+                {p.base_rate > 0 ? (
+                  <div className="text-[11px] text-muted">Базовая расценка модели: {money(p.base_rate)} ₽</div>
+                ) : null}
+              </button>
+            );
+          })}
+          {shown.length === 0 && <div className="px-2 py-4 text-sm text-muted">Модели не найдены</div>}
+        </div>
+      </div>
+
+      {/* Редактор операций выбранной модели */}
+      <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-soft min-h-[200px]">
+        {!current ? (
+          <div className="text-sm text-muted">Выберите модель слева, чтобы задать или отредактировать её операции.</div>
+        ) : (
+          <>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="text-[15px] font-semibold">{current.display}</div>
+              {current.base_rate > 0 ? (
+                <span className="text-xs text-muted">базовая расценка модели: {money(current.base_rate)} ₽</span>
+              ) : null}
+              {!available ? (
+                <span className="text-xs text-danger">миграция 20251221_brigade_operations.sql не применена — сохранение недоступно</span>
+              ) : null}
+            </div>
+
+            <div className="text-[12px] text-muted">
+              Эталон для выдачи пачки — базовая расценка модели или ставка пачки (можно задать при выдаче). Сумма операций
+              ниже — «справочная»: при выдаче она масштабируется пропорционально к эталону. Если сумма равна эталону,
+              расценки совпадают один в один.
+            </div>
+
+            <div className="border border-border rounded-lg overflow-x-auto">
+              <table className="w-full min-w-[520px] text-[13px]">
+                <thead className="bg-bg">
+                  <tr>
+                    <th className="px-2 py-1.5 text-left font-semibold w-10">№</th>
+                    <th className="px-2 py-1.5 text-left font-semibold">Название операции</th>
+                    <th className="px-2 py-1.5 text-right font-semibold">Расценка, ₽/изделие</th>
+                    <th className="px-2 py-1.5"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {currentOps.map((o, i) => (
+                    <tr key={o.key} className="border-t border-border">
+                      <td className="px-2 py-1.5 text-muted tabular-nums">{i + 1}</td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          className="h-8 w-full rounded-lg border border-border bg-background px-2 text-[13px] text-text"
+                          placeholder="Например: стачать плечи"
+                          value={o.name}
+                          onChange={(e) => updateOp(current.id, o.key, { name: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          className="h-8 w-28 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums text-text"
+                          inputMode="decimal"
+                          placeholder="₽"
+                          value={o.rate}
+                          onChange={(e) => updateOp(current.id, o.key, { rate: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5 text-right">
+                        <button
+                          type="button"
+                          className="text-danger text-xs px-1"
+                          title="Удалить операцию"
+                          onClick={() => removeOp(current.id, o.key)}
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {currentOps.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-3 text-muted">
+                        Операций пока нет. Нажмите «+ Операция» и укажите название и расценку.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+                {currentOps.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t border-border bg-bg/50">
+                      <td colSpan={2} className="px-3 py-1.5 font-semibold">
+                        Сумма операций
+                      </td>
+                      <td className="px-2 py-1.5 text-right tabular-nums font-semibold text-accent">{money(sum)} ₽</td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+
+            <div className="flex items-center gap-3 flex-wrap">
+              <button
+                type="button"
+                onClick={() => addOp(current.id)}
+                className="h-8 px-3 rounded-lg border border-border text-sm hover:bg-muted/50"
+              >
+                + Операция
+              </button>
+              {currentOps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => removeAll(current.id)}
+                  className="h-8 px-3 rounded-lg border border-red-200 text-danger text-sm hover:bg-red-50"
+                >
+                  Удалить все
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy || !available}
+                onClick={() => save(current.id)}
+                className="h-8 px-4 rounded-lg bg-primary text-primary-contrast text-sm font-medium disabled:opacity-50 hover:opacity-90"
+              >
+                {busy ? "Сохранение…" : "Сохранить операции модели"}
+              </button>
+              {dirty[current.id] ? <span className="text-xs text-amber-700">есть несохранённые изменения</span> : null}
+              {msg ? <span className="text-sm text-emerald-700">{msg}</span> : null}
+            </div>
+            {err ? <div className="text-sm text-danger">{err}</div> : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

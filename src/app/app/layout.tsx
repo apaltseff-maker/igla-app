@@ -25,6 +25,7 @@ const financeItems = [
 
 const refItems = [
   { href: "/app/products", label: "Модели", icon: "👗" },
+  { href: "/app/operations", label: "Операции по моделям", icon: "🧮" },
   { href: "/app/inventory", label: "Склад", icon: "📦" },
   { href: "/app/employees", label: "Сотрудники", icon: "👥" },
   { href: "/app/settings", label: "Настройки", icon: "⚙️" },

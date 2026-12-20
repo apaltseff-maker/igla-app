@@ -5,12 +5,13 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   BRIGADE_MODE_LABEL,
+  computeOperationsShares,
   computeShares,
   money,
-  operationsTotal,
+  scaleOperations,
+  type AssignmentOperationView,
   type AssignmentView,
   type BrigadeMode,
-  type BrigadeOperation,
   type BrigadeView,
   type SewerLite,
 } from "@/lib/brigades";
@@ -25,6 +26,7 @@ type BundleLookup = {
     cut_id: string | null;
     cut_name: string | null;
     product_display: string | null;
+    product_id: string | null;
     color: string | null;
     size: string | null;
     qty_total: number;
@@ -33,6 +35,8 @@ type BundleLookup = {
   };
   availability: { assigned_regular: number; assigned_brigade: number; available: number };
   auto_rate: { rate: number; source: "bundle" | "product" | "none" };
+  product_operations?: { name: string; rate: number }[];
+  operations_available?: boolean;
 };
 
 type Tab = "issue" | "brigades" | "history";
@@ -41,11 +45,31 @@ type EditorMember = {
   key: string;
   employee_id: string;
   share_pct: string;
-  operations: { name: string; rate: string }[];
+};
+
+/** Операция в форме выдачи (расценка — справочная, при выдаче масштабируется к базовой). */
+type IssueOp = {
+  key: string;
+  employee_id: string;
+  name: string;
+  rate: string;
+};
+
+/** Операция в редакторе конкретной выдачи. */
+type EditOp = {
+  key: string;
+  employee_id: string;
+  name: string;
+  rate: string;
+  done_qty: string;
 };
 
 function newKey() {
   return Math.random().toString(36).slice(2);
+}
+
+function num(v: string | number | null | undefined) {
+  return Number(String(v ?? "").replace(",", ".")) || 0;
 }
 
 function sewerLabel(s: { code: string; full_name: string }) {
@@ -75,6 +99,7 @@ export default function BrigadesClient({
   const [assignments, setAssignments] = useState<AssignmentView[]>(initialAssignments);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  void products;
 
   const sewerById = useMemo(() => new Map(sewers.map((s) => [s.id, s])), [sewers]);
 
@@ -103,7 +128,7 @@ export default function BrigadesClient({
     setEMode("shares");
     setENote("");
     setERef("100");
-    setEMembers([{ key: newKey(), employee_id: "", share_pct: "50", operations: [{ name: "", rate: "" }] }]);
+    setEMembers([{ key: newKey(), employee_id: "", share_pct: "50" }]);
     setEErr(null);
   }
 
@@ -112,22 +137,13 @@ export default function BrigadesClient({
     setEName(b.name);
     setEMode(b.mode);
     setENote(b.note ?? "");
-    setERef(b.mode === "operations" ? String(Math.round(b.members.reduce((s, m) => s + m.rate, 0) * 100) / 100 || 100) : "100");
-    setEMembers(
-      b.members.map((m) => ({
-        key: newKey(),
-        employee_id: m.employee_id,
-        share_pct: String(m.share_pct),
-        operations: m.operations.length
-          ? m.operations.map((o) => ({ name: o.name, rate: String(Math.round(o.rate * 100) / 100) }))
-          : [{ name: "", rate: "" }],
-      }))
-    );
+    setERef("100");
+    setEMembers(b.members.map((m) => ({ key: newKey(), employee_id: m.employee_id, share_pct: String(m.share_pct) })));
     setEErr(null);
   }
 
   function addMember() {
-    setEMembers((list) => [...list, { key: newKey(), employee_id: "", share_pct: "", operations: [{ name: "", rate: "" }] }]);
+    setEMembers((list) => [...list, { key: newKey(), employee_id: "", share_pct: "" }]);
   }
 
   function updateMember(key: string, patch: Partial<EditorMember>) {
@@ -135,25 +151,18 @@ export default function BrigadesClient({
   }
 
   const editorPreview = useMemo(() => {
-    const ref = Number(String(eRef).replace(",", ".")) || 0;
+    if (eMode !== "shares") return new Map<string, number>();
+    const ref = num(eRef);
     const filled = eMembers.filter((m) => m.employee_id);
     const computed = computeShares(
-      eMode,
+      "shares",
       ref,
-      filled.map((m) => ({
-        employee_id: m.employee_id,
-        share_pct: Number(String(m.share_pct).replace(",", ".")) || 0,
-        operations: m.operations.map((o) => ({ name: o.name, rate: Number(String(o.rate).replace(",", ".")) || 0 })),
-      }))
+      filled.map((m) => ({ employee_id: m.employee_id, share_pct: num(m.share_pct) }))
     );
     return new Map(computed.map((c) => [c.employee_id, c.rate_per_unit]));
   }, [eMembers, eMode, eRef]);
 
-  const editorPctSum = eMembers.reduce((s, m) => s + (Number(String(m.share_pct).replace(",", ".")) || 0), 0);
-  const editorOpsSum = eMembers.reduce(
-    (s, m) => s + m.operations.reduce((o, x) => o + (Number(String(x.rate).replace(",", ".")) || 0), 0),
-    0
-  );
+  const editorPctSum = eMembers.reduce((s, m) => s + num(m.share_pct), 0);
 
   async function saveBrigade() {
     setEErr(null);
@@ -167,16 +176,11 @@ export default function BrigadesClient({
       name: eName.trim(),
       mode: eMode,
       note: eNote.trim() || null,
-      reference_rate: Number(String(eRef).replace(",", ".")) || 0,
+      reference_rate: eMode === "shares" ? num(eRef) : 0,
       members: members.map((m) => ({
         employee_id: m.employee_id,
-        share_pct: eMode === "shares" ? Number(String(m.share_pct).replace(",", ".")) || 0 : 0,
-        operations:
-          eMode === "operations"
-            ? m.operations
-                .filter((o) => o.name.trim() || Number(String(o.rate).replace(",", ".")) > 0)
-                .map((o) => ({ name: o.name.trim() || "Операция", rate: Number(String(o.rate).replace(",", ".")) || 0 }))
-            : [],
+        share_pct: eMode === "shares" ? num(m.share_pct) : 0,
+        operations: [],
       })),
     };
 
@@ -235,9 +239,10 @@ export default function BrigadesClient({
     }
   }
 
-  // ======================= Вкладка «Выдача пачки» =======================
+  // ======================= Вкладка «Выдать пачку» =======================
   const activeBrigades = useMemo(() => brigades.filter((b) => b.active), [brigades]);
   const [issueBrigadeId, setIssueBrigadeId] = useState("");
+  const [issueMode, setIssueMode] = useState<BrigadeMode>("shares");
   const [bundleNo, setBundleNo] = useState("");
   const [lookup, setLookup] = useState<BundleLookup | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -245,12 +250,20 @@ export default function BrigadesClient({
   const [issueQty, setIssueQty] = useState("");
   const [rateInput, setRateInput] = useState("");
   const [rateTouched, setRateTouched] = useState(false);
+  const [issueOps, setIssueOps] = useState<IssueOp[]>([]);
   const [issueMsg, setIssueMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!issueBrigadeId && activeBrigades.length > 0) setIssueBrigadeId(activeBrigades[0].id);
     if (issueBrigadeId && !activeBrigades.some((b) => b.id === issueBrigadeId)) setIssueBrigadeId(activeBrigades[0]?.id ?? "");
   }, [activeBrigades, issueBrigadeId]);
+
+  // способ расчёта по умолчанию — режим бригады, можно переключить для конкретной выдачи
+  useEffect(() => {
+    const b = activeBrigades.find((x) => x.id === issueBrigadeId);
+    if (b) setIssueMode(b.mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [issueBrigadeId]);
 
   useEffect(() => {
     const bn = bundleNo.trim();
@@ -275,6 +288,13 @@ export default function BrigadesClient({
         setLookup(lk);
         setIssueQty((q) => q || String(Math.max(lk.availability.available, 0)));
         if (!rateTouched) setRateInput(lk.auto_rate.rate > 0 ? String(lk.auto_rate.rate) : "");
+        const modelOps = (lk.product_operations ?? []).map((o) => ({
+          key: newKey(),
+          employee_id: "",
+          name: o.name,
+          rate: o.rate > 0 ? String(o.rate) : "",
+        }));
+        setIssueOps(modelOps);
       } finally {
         setLookupBusy(false);
       }
@@ -284,19 +304,43 @@ export default function BrigadesClient({
   }, [bundleNo]);
 
   const issueBrigade = activeBrigades.find((b) => b.id === issueBrigadeId) ?? null;
-  const issueRate = Number(String(rateInput).replace(",", ".")) || 0;
+  const issueRate = num(rateInput);
+
+  // операции выдачи с масштабированием к базовой расценке изделия
+  const issueOpsClean = useMemo(
+    () =>
+      issueOps
+        .map((o) => ({ employee_id: o.employee_id || null, name: o.name.trim(), raw: num(o.rate) }))
+        .filter((o) => o.name !== "" || o.raw > 0),
+    [issueOps]
+  );
+  const issueOpsRawSum = issueOpsClean.reduce((s, o) => s + o.raw, 0);
+  const issueOpsScaled = useMemo(() => {
+    const base = issueOpsClean.map((o) => ({ employee_id: o.employee_id, name: o.name || "Операция", rate: o.raw }));
+    if (issueRate <= 0 || issueOpsRawSum <= 0) return base;
+    return scaleOperations(base, issueRate);
+  }, [issueOpsClean, issueOpsRawSum, issueRate]);
+
   const issuePreview = useMemo(() => {
     if (!issueBrigade) return [];
-    return computeShares(
-      issueBrigade.mode,
-      issueRate,
-      issueBrigade.members.map((m) => ({
-        employee_id: m.employee_id,
-        share_pct: m.share_pct,
-        operations: m.operations.map((o) => ({ name: o.name, rate: o.rate })),
-      }))
-    );
-  }, [issueBrigade, issueRate]);
+    if (issueMode === "operations") {
+      return computeOperationsShares(
+        issueOpsScaled.map((o) => ({ employee_id: o.employee_id, name: o.name, rate: o.rate })),
+        issueBrigade.members.map((m) => m.employee_id)
+      );
+    }
+    return computeShares("shares", issueRate, issueBrigade.members.map((m) => ({ employee_id: m.employee_id, share_pct: m.share_pct })));
+  }, [issueBrigade, issueMode, issueRate, issueOpsScaled]);
+
+  function addIssueOp() {
+    setIssueOps((list) => [...list, { key: newKey(), employee_id: "", name: "", rate: "" }]);
+  }
+  function updateIssueOp(key: string, patch: Partial<IssueOp>) {
+    setIssueOps((list) => list.map((o) => (o.key === key ? { ...o, ...patch } : o)));
+  }
+  function removeIssueOp(key: string) {
+    setIssueOps((list) => list.filter((o) => o.key !== key));
+  }
 
   async function submitIssue() {
     setErr(null);
@@ -310,30 +354,45 @@ export default function BrigadesClient({
     }
     if (!(issueRate > 0)) return setErr("Базовая расценка должна быть больше 0 (или заполните расценку модели)");
 
+    const payload: any = {
+      brigade_id: issueBrigade.id,
+      bundle_id: lookup.bundle.id,
+      qty,
+      rate_base: issueRate,
+      shares_mode: issueMode,
+    };
+
+    if (issueMode === "operations") {
+      if (issueOpsClean.length === 0) return setErr("Добавьте хотя бы одну операцию (или заполните справочник операций модели)");
+      if (issueOpsClean.some((o) => !o.name)) return setErr("У каждой операции должно быть название");
+      if (issueOpsRawSum <= 0) return setErr("Сумма расценок операций должна быть больше 0");
+      payload.operations = issueOpsScaled.map((o) => ({
+        employee_id: o.employee_id || null,
+        name: o.name,
+        rate: o.rate,
+      }));
+    }
+
     setBusy(true);
     try {
       const res = await fetch("/api/brigades/assignments?action=create", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          brigade_id: issueBrigade.id,
-          bundle_id: lookup.bundle.id,
-          qty,
-          rate_base: issueRate,
-        }),
+        body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErr(body?.error || `Ошибка (${res.status})`);
         return;
       }
-      setIssueMsg(`Пачка ${lookup.bundle.bundle_no}: выдано ${qty} шт. бригаде «${issueBrigade.name}»`);
+      setIssueMsg(`Пачка ${lookup.bundle.bundle_no}: выдано ${qty} шт. бригаде «${issueBrigade.name}» (${BRIGADE_MODE_LABEL[issueMode]})`);
       setBundleNo("");
       setLookup(null);
       setIssueQty("");
       setRateInput("");
       setRateTouched(false);
+      setIssueOps([]);
       await reload();
     } finally {
       setBusy(false);
@@ -393,6 +452,126 @@ export default function BrigadesClient({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) alert(body?.error || `Ошибка (${res.status})`);
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // --- модалка «Операции и приёмка» (режим по операциям) ---
+  const [opsModal, setOpsModal] = useState<AssignmentView | null>(null);
+  const [editOps, setEditOps] = useState<EditOp[]>([]);
+  const [opsErr, setOpsErr] = useState<string | null>(null);
+
+  function openOpsModal(a: AssignmentView) {
+    setOpsModal(a);
+    setOpsErr(null);
+    setEditOps(
+      a.operations.length > 0
+        ? a.operations.map((o) => ({
+            key: newKey(),
+            employee_id: o.employee_id ?? "",
+            name: o.name,
+            rate: String(o.rate),
+            done_qty: String(o.done_qty),
+          }))
+        : [{ key: newKey(), employee_id: "", name: "", rate: "", done_qty: "0" }]
+    );
+  }
+
+  function addEditOp() {
+    setEditOps((list) => [...list, { key: newKey(), employee_id: "", name: "", rate: "", done_qty: "0" }]);
+  }
+  function updateEditOp(key: string, patch: Partial<EditOp>) {
+    setEditOps((list) => list.map((o) => (o.key === key ? { ...o, ...patch } : o)));
+  }
+  function removeEditOp(key: string) {
+    setEditOps((list) => list.filter((o) => o.key !== key));
+  }
+
+  const editOpsScaledPreview = useMemo(() => {
+    const ops = editOps
+      .map((o) => ({ employee_id: o.employee_id || null, name: o.name.trim(), rate: num(o.rate), done: Math.trunc(Number(o.done_qty) || 0) }))
+      .filter((o) => o.name !== "" || o.rate > 0);
+    const byEmp = new Map<string, number>();
+    for (const o of ops) {
+      if (!o.employee_id) continue;
+      byEmp.set(o.employee_id, (byEmp.get(o.employee_id) ?? 0) + o.rate * o.done);
+    }
+    return { ops, byEmp };
+  }, [editOps]);
+
+  async function submitOps() {
+    if (!opsModal) return;
+    setOpsErr(null);
+    const clean = editOps
+      .map((o) => ({
+        employee_id: o.employee_id || null,
+        name: o.name.trim(),
+        rate: num(o.rate),
+        done_qty: Math.trunc(Number(o.done_qty) || 0),
+      }))
+      .filter((o) => o.name !== "" || o.rate > 0 || o.done_qty > 0);
+    for (const o of clean) {
+      if (!o.name) return setOpsErr("У каждой операции должно быть название");
+      if (o.done_qty < 0) return setOpsErr(`Сдано по операции «${o.name}» не может быть отрицательным`);
+      if (o.done_qty > opsModal.qty) return setOpsErr(`Сдано по операции «${o.name}» (${o.done_qty}) больше выданного (${opsModal.qty})`);
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/brigades/assignments", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignment_id: opsModal.id, operations: clean }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOpsErr(body?.error || `Ошибка (${res.status})`);
+        return;
+      }
+      setOpsModal(null);
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // --- модалка «Приёмка» (режим долей) ---
+  const [acceptModal, setAcceptModal] = useState<AssignmentView | null>(null);
+  const [acceptVals, setAcceptVals] = useState<Record<string, string>>({});
+  const [acceptErr, setAcceptErr] = useState<string | null>(null);
+
+  function openAccept(a: AssignmentView) {
+    setAcceptModal(a);
+    setAcceptErr(null);
+    const v: Record<string, string> = {};
+    for (const m of a.members) v[m.employee_id] = String(m.done_qty || 0);
+    setAcceptVals(v);
+  }
+
+  async function submitAccept() {
+    if (!acceptModal) return;
+    setAcceptErr(null);
+    const members = acceptModal.members.map((m) => ({ employee_id: m.employee_id, done_qty: Math.trunc(Number(acceptVals[m.employee_id]) || 0) }));
+    for (const m of members) {
+      if (m.done_qty < 0) return setAcceptErr("Принятое количество не может быть отрицательным");
+      if (m.done_qty > acceptModal.qty) return setAcceptErr(`Принято больше выданного (${acceptModal.qty})`);
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/brigades/assignments?action=accept", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignment_id: acceptModal.id, members }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAcceptErr(body?.error || `Ошибка (${res.status})`);
+        return;
+      }
+      setAcceptModal(null);
       await reload();
     } finally {
       setBusy(false);
@@ -469,15 +648,17 @@ export default function BrigadesClient({
                     <option value="operations">По операциям</option>
                   </select>
                 </label>
-                <label className="grid gap-1 text-[12px] text-muted">
-                  <span>Эталонная расценка изделия, ₽ (для расчёта долей)</span>
-                  <input
-                    className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] text-text tabular-nums"
-                    inputMode="decimal"
-                    value={eRef}
-                    onChange={(e) => setERef(e.target.value)}
-                  />
-                </label>
+                {eMode === "shares" && (
+                  <label className="grid gap-1 text-[12px] text-muted">
+                    <span>Эталонная расценка изделия, ₽ (для расчёта долей)</span>
+                    <input
+                      className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] text-text tabular-nums"
+                      inputMode="decimal"
+                      value={eRef}
+                      onChange={(e) => setERef(e.target.value)}
+                    />
+                  </label>
+                )}
               </div>
 
               <div className="rounded-lg bg-bg/60 border border-border px-3 py-2 text-[12px] text-muted">
@@ -488,18 +669,10 @@ export default function BrigadesClient({
                   </>
                 ) : (
                   <>
-                    Назначьте каждой швее операции и расценку за операцию. При выдаче пачки операции каждой швеи
-                    масштабируются пропорционально так, чтобы их сумма равнялась базовой расценке изделия
-                    (сейчас сумма операций {money(editorOpsSum)} ₽).{" "}
-                    <button
-                      type="button"
-                      className="text-accent hover:underline"
-                      onClick={() => {
-                        setERef(String(Math.round(editorOpsSum * 100) / 100));
-                      }}
-                    >
-                      Подставить сумму в эталон
-                    </button>
+                    Операции задаются в справочнике{" "}
+                    <Link href="/app/operations" className="text-accent hover:underline">«Операции по моделям»</Link>{" "}
+                    (название + расценка для конкретной модели) и подтягиваются при выдаче пачки. В форме выдачи их можно
+                    изменить, а уже в выданной пачке — поменять расценки, добавить или удалить операции только для этой пачки.
                   </>
                 )}
               </div>
@@ -507,9 +680,8 @@ export default function BrigadesClient({
               <div className="space-y-2">
                 {eMembers.map((m, idx) => {
                   const previewRate = m.employee_id ? editorPreview.get(m.employee_id) : undefined;
-                  const opsSum = m.operations.reduce((s, o) => s + (Number(String(o.rate).replace(",", ".")) || 0), 0);
                   return (
-                    <div key={m.key} className="rounded-lg border border-border p-3 space-y-2">
+                    <div key={m.key} className="rounded-lg border border-border p-3">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs text-muted w-20">Швея {idx + 1}</span>
                         <select
@@ -536,14 +708,9 @@ export default function BrigadesClient({
                             %
                           </label>
                         )}
-                        {eMode === "operations" && (
-                          <span className="text-xs text-muted">
-                            Сумма операций: <b className="text-text tabular-nums">{money(opsSum)}</b> ₽
-                          </span>
-                        )}
                         {previewRate !== undefined && (
                           <span className="text-xs text-muted ml-auto">
-                            при расценке {money(Number(String(eRef).replace(",", ".")) || 0)} ₽ →{" "}
+                            при расценке {money(num(eRef))} ₽ →{" "}
                             <b className="text-accent tabular-nums">{money(previewRate)}</b> ₽/шт
                           </span>
                         )}
@@ -555,52 +722,6 @@ export default function BrigadesClient({
                           Убрать
                         </button>
                       </div>
-
-                      {eMode === "operations" && (
-                        <div className="pl-2 space-y-1.5">
-                          {m.operations.map((o, oi) => (
-                            <div key={oi} className="flex items-center gap-2">
-                              <input
-                                className="h-8 flex-1 rounded-lg border border-border bg-background px-2 text-[13px]"
-                                placeholder="Операция (например: стачать плечи)"
-                                value={o.name}
-                                onChange={(e) => {
-                                  const ops = m.operations.map((x, j) => (j === oi ? { ...x, name: e.target.value } : x));
-                                  updateMember(m.key, { operations: ops });
-                                }}
-                              />
-                              <input
-                                className="h-8 w-24 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums"
-                                inputMode="decimal"
-                                placeholder="₽"
-                                value={o.rate}
-                                onChange={(e) => {
-                                  const ops = m.operations.map((x, j) => (j === oi ? { ...x, rate: e.target.value } : x));
-                                  updateMember(m.key, { operations: ops });
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="text-danger text-xs px-1"
-                                title="Удалить операцию"
-                                onClick={() => {
-                                  const ops = m.operations.filter((_, j) => j !== oi);
-                                  updateMember(m.key, { operations: ops.length ? ops : [{ name: "", rate: "" }] });
-                                }}
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ))}
-                          <button
-                            type="button"
-                            className="text-accent text-xs hover:underline"
-                            onClick={() => updateMember(m.key, { operations: [...m.operations, { name: "", rate: "" }] })}
-                          >
-                            + операция
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -678,7 +799,7 @@ export default function BrigadesClient({
                 </div>
 
                 <div className="border border-border rounded-lg overflow-x-auto">
-                  <table className="w-full min-w-[520px] text-[13px]">
+                  <table className="w-full min-w-[420px] text-[13px]">
                     <thead className="bg-bg">
                       <tr>
                         <th className="px-3 py-1.5 text-left font-semibold">Швея</th>
@@ -688,10 +809,7 @@ export default function BrigadesClient({
                             <th className="px-3 py-1.5 text-right font-semibold">При эталоне</th>
                           </>
                         ) : (
-                          <>
-                            <th className="px-3 py-1.5 text-left font-semibold">Операции</th>
-                            <th className="px-3 py-1.5 text-right font-semibold">Сумма</th>
-                          </>
+                          <th className="px-3 py-1.5 text-left font-semibold">Как участвует</th>
                         )}
                       </tr>
                     </thead>
@@ -715,19 +833,7 @@ export default function BrigadesClient({
                                 <td className="px-3 py-1.5 text-right tabular-nums">{money(m.rate)} ₽</td>
                               </>
                             ) : (
-                              <>
-                                <td className="px-3 py-1.5 text-xs text-muted">
-                                  {m.operations.length === 0
-                                    ? "—"
-                                    : m.operations.map((o, i) => (
-                                        <span key={i}>
-                                          {i > 0 ? " · " : ""}
-                                          {o.name} — {money(o.rate)} ₽
-                                        </span>
-                                      ))}
-                                </td>
-                                <td className="px-3 py-1.5 text-right tabular-nums">{money(m.operations.length ? operationsTotal(m.operations) : m.rate)} ₽</td>
-                              </>
+                              <td className="px-3 py-1.5 text-xs text-muted">операции назначаются при выдаче пачки</td>
                             )}
                           </tr>
                         );
@@ -756,7 +862,8 @@ export default function BrigadesClient({
               </div>
               <div className="rounded-lg border border-border bg-card p-3">
                 <div className="font-semibold text-text mb-1">По операциям</div>
-                Каждой швее назначаете операции с расценками. При выдаче они пропорционально приводятся к базовой расценке изделия.
+                Операции модели берутся из справочника «Операции по моделям» и при выдаче масштабируются к базовой расценке.
+                Внутри выдачи их можно править, а принятое по операциям сразу идёт в оплату швее.
               </div>
             </div>
           )}
@@ -772,7 +879,7 @@ export default function BrigadesClient({
             </div>
           ) : (
             <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-soft">
-              <div className="grid gap-3 md:grid-cols-4 items-end">
+              <div className="grid gap-3 md:grid-cols-5 items-end">
                 <label className="grid gap-1 text-[12px] text-muted">
                   <span>Бригада</span>
                   <select
@@ -782,9 +889,20 @@ export default function BrigadesClient({
                   >
                     {activeBrigades.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.name} ({b.members.length} чел., {b.mode === "shares" ? "долями" : "по операциям"})
+                        {b.name} ({b.members.length} чел.)
                       </option>
                     ))}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[12px] text-muted">
+                  <span>Способ расчёта этой выдачи</span>
+                  <select
+                    className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] text-text"
+                    value={issueMode}
+                    onChange={(e) => setIssueMode(e.target.value as BrigadeMode)}
+                  >
+                    <option value="shares">Долями (проценты)</option>
+                    <option value="operations">По операциям</option>
                   </select>
                 </label>
                 <label className="grid gap-1 text-[12px] text-muted">
@@ -861,6 +979,96 @@ export default function BrigadesClient({
                 )}
               </div>
 
+              {/* Операции модели для выдачи (режим «По операциям») */}
+              {issueMode === "operations" && lookup && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="text-[13px] font-semibold">Операции пачки (из справочника модели)</div>
+                    {lookup.operations_available === false ? (
+                      <span className="text-xs text-danger">
+                        Таблица операций моделей не создана — примените миграцию 20251221_brigade_operations.sql
+                      </span>
+                    ) : (lookup.product_operations ?? []).length === 0 ? (
+                      <span className="text-xs text-muted">
+                        У модели операции не заданы —{" "}
+                        <Link href="/app/operations" className="text-accent hover:underline">заполните справочник</Link> или добавьте вручную
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted">
+                        Сумма по справочнику {money(issueOpsRawSum)} ₽ → при базовой расценке {money(issueRate)} ₽ операции масштабируются пропорционально
+                      </span>
+                    )}
+                  </div>
+                  {issueOps.length > 0 && (
+                    <div className="border border-border rounded-lg overflow-x-auto">
+                      <table className="w-full min-w-[620px] text-[13px]">
+                        <thead className="bg-bg">
+                          <tr>
+                            <th className="px-2 py-1.5 text-left font-semibold">Операция</th>
+                            <th className="px-2 py-1.5 text-left font-semibold">Исполнитель</th>
+                            <th className="px-2 py-1.5 text-right font-semibold">Расценка (справочная)</th>
+                            <th className="px-2 py-1.5 text-right font-semibold">В этой пачке, ₽</th>
+                            <th className="px-2 py-1.5"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {issueOps.map((o, i) => {
+                            const scaled = issueOpsScaled[i]?.rate ?? 0;
+                            return (
+                              <tr key={o.key} className="border-t border-border">
+                                <td className="px-2 py-1.5">
+                                  <input
+                                    className="h-8 w-full rounded-lg border border-border bg-background px-2 text-[13px]"
+                                    placeholder="Название операции"
+                                    value={o.name}
+                                    onChange={(e) => updateIssueOp(o.key, { name: e.target.value })}
+                                  />
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <select
+                                    className="h-8 rounded-lg border border-border bg-background px-2 text-[13px] min-w-[160px]"
+                                    value={o.employee_id}
+                                    onChange={(e) => updateIssueOp(o.key, { employee_id: e.target.value })}
+                                  >
+                                    <option value="">— не назначен —</option>
+                                    {issueBrigade?.members.map((m) => {
+                                      const s = sewerById.get(m.employee_id);
+                                      return (
+                                        <option key={m.employee_id} value={m.employee_id}>
+                                          {s ? sewerLabel(s) : m.employee_id}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <input
+                                    className="h-8 w-24 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums"
+                                    inputMode="decimal"
+                                    placeholder="₽"
+                                    value={o.rate}
+                                    onChange={(e) => updateIssueOp(o.key, { rate: e.target.value })}
+                                  />
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{money(scaled)}</td>
+                                <td className="px-2 py-1.5 text-right">
+                                  <button type="button" className="text-danger text-xs px-1" title="Удалить операцию" onClick={() => removeIssueOp(o.key)}>
+                                    ✕
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <button type="button" onClick={addIssueOp} className="text-accent text-xs hover:underline">
+                    + операция
+                  </button>
+                </div>
+              )}
+
               {/* Предпросмотр распределения */}
               {issueBrigade && (
                 <div className="border border-border rounded-lg overflow-x-auto">
@@ -883,13 +1091,15 @@ export default function BrigadesClient({
                           <tr key={p.employee_id} className="border-t border-border">
                             <td className="px-3 py-1.5">{s ? sewerLabel(s) : "—"}</td>
                             <td className="px-3 py-1.5 text-xs text-muted">
-                              {issueBrigade.mode === "operations"
-                                ? (p.operations ?? []).map((o, i) => (
-                                    <span key={i}>
-                                      {i > 0 ? " · " : ""}
-                                      {o.name} — {money(o.rate)} ₽
-                                    </span>
-                                  ))
+                              {issueMode === "operations"
+                                ? p.operations && p.operations.length > 0
+                                  ? p.operations.map((o, i) => (
+                                      <span key={i}>
+                                        {i > 0 ? " · " : ""}
+                                        {o.name} — {money(o.rate)} ₽
+                                      </span>
+                                    ))
+                                  : "—"
                                 : `${p.share_pct.toFixed(2).replace(/\.?0+$/, "")}%`}
                             </td>
                             <td className="px-3 py-1.5 text-right tabular-nums">{money(p.rate_per_unit)} ₽</td>
@@ -920,7 +1130,7 @@ export default function BrigadesClient({
                 </button>
                 {issueMsg ? <span className="text-sm text-emerald-700">{issueMsg}</span> : null}
                 <span className="text-xs text-muted">
-                  Распределение фиксируется в момент выдачи: если позже поменять состав бригады или доли, уже выданные пачки не изменятся.
+                  Распределение фиксируется в момент выдачи: если позже поменять состав бригады, доли или справочник операций, уже выданные пачки не изменятся.
                 </span>
               </div>
             </div>
@@ -956,11 +1166,15 @@ export default function BrigadesClient({
             const closed = a.closed_qty + a.defect_qty;
             const remaining = a.qty - closed;
             const totalCharged = a.charges.reduce((s, c) => s + c.amount, 0);
+            const isOps = a.shares_mode === "operations" || a.operations.length > 0;
             return (
               <div key={a.id} className="rounded-xl border border-border bg-card p-4 space-y-3">
                 <div className="flex items-center gap-3 flex-wrap">
                   <div className="text-[15px] font-semibold">Пачка {a.bundle_no}</div>
                   {statusBadge(a.status)}
+                  <span className="text-[11px] px-2 py-0.5 rounded-full border border-border text-muted">
+                    {BRIGADE_MODE_LABEL[a.shares_mode]}
+                  </span>
                   <span className="text-sm text-muted">{a.brigade_name}</span>
                   <span className="text-sm">
                     · {a.item_cut_name ?? "—"} / {a.color ?? ""} / {a.size ?? ""}
@@ -973,9 +1187,28 @@ export default function BrigadesClient({
                       карта кроя →
                     </Link>
                   ) : null}
-                  <div className="ml-auto flex items-center gap-2">
+                  <div className="ml-auto flex items-center gap-2 flex-wrap">
                     {a.status === "in_work" && (
                       <>
+                        {isOps ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openOpsModal(a)}
+                            className="h-8 px-3 rounded-lg border border-border text-sm hover:bg-muted/50"
+                          >
+                            Операции и приёмка
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openAccept(a)}
+                            className="h-8 px-3 rounded-lg border border-border text-sm hover:bg-muted/50"
+                          >
+                            Приёмка
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
@@ -1007,6 +1240,57 @@ export default function BrigadesClient({
                   {a.closed_at ? <div><span className="text-muted">Закрыта:</span> {formatRUDate(a.closed_at)}</div> : null}
                   <div><span className="text-muted">Начислено:</span> <b className="text-accent">{money(totalCharged)}</b> ₽</div>
                 </div>
+
+                {/* Операции пачки (межоперационный учёт) */}
+                {isOps && (
+                  <div>
+                    <div className="text-xs text-muted mb-1">Операции пачки и приёмка (сдано штук по операции)</div>
+                    <div className="border border-border rounded-lg overflow-x-auto">
+                      <table className="w-full min-w-[560px] text-[13px]">
+                        <thead className="bg-bg">
+                          <tr>
+                            <th className="px-3 py-1.5 text-left font-semibold">Операция</th>
+                            <th className="px-3 py-1.5 text-left font-semibold">Исполнитель</th>
+                            <th className="px-3 py-1.5 text-right font-semibold">Расценка за шт</th>
+                            <th className="px-3 py-1.5 text-right font-semibold">Сдано</th>
+                            <th className="px-3 py-1.5 text-right font-semibold">Сумма</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {a.operations.map((o: AssignmentOperationView) => {
+                            const emp = o.employee_id ? sewerById.get(o.employee_id) : null;
+                            return (
+                              <tr key={o.id} className="border-t border-border">
+                                <td className="px-3 py-1.5">{o.name}</td>
+                                <td className="px-3 py-1.5">
+                                  {o.employee_id ? (
+                                    emp ? (
+                                      <Link href={`/app/payroll/${o.employee_id}`} className="text-accent hover:underline">
+                                        {sewerLabel(emp)}
+                                      </Link>
+                                    ) : (
+                                      <span className="text-muted">швея не в списке</span>
+                                    )
+                                  ) : (
+                                    <span className="text-muted">не назначен</span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-1.5 text-right tabular-nums">{money(o.rate)} ₽</td>
+                                <td className="px-3 py-1.5 text-right tabular-nums">{o.done_qty} шт</td>
+                                <td className="px-3 py-1.5 text-right tabular-nums font-semibold">{money(o.rate * o.done_qty)} ₽</td>
+                              </tr>
+                            );
+                          })}
+                          {a.operations.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="px-3 py-2 text-muted">Операции не заданы</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
 
                 <div className="border border-border rounded-lg overflow-x-auto">
                   <table className="w-full min-w-[560px] text-[13px]">
@@ -1042,8 +1326,11 @@ export default function BrigadesClient({
                             <td className="px-3 py-1.5 text-right tabular-nums">
                               {ch ? (
                                 <span>
-                                  <b>{money(ch.amount)} ₽</b> <span className="text-xs text-muted">({ch.qty} шт)</span>
+                                  <b>{money(ch.amount)} ₽</b>{" "}
+                                  <span className="text-xs text-muted">({ch.qty} шт{!isOps && m.done_qty > 0 ? `, принято ${m.done_qty}` : ""})</span>
                                 </span>
+                              ) : !isOps && m.done_qty > 0 ? (
+                                <span className="text-xs text-muted">принято {m.done_qty} шт</span>
                               ) : (
                                 <span className="text-muted">—</span>
                               )}
@@ -1070,18 +1357,11 @@ export default function BrigadesClient({
             <div className="text-sm text-muted">
               Выдано {closing.qty} шт. Укажите, сколько закрыто (годных) и сколько брака.
               {(() => {
-                const filled = closing.members.map((m) => ({
-                  employee_id: m.employee_id,
-                  share_pct: m.share_pct,
-                  operations: m.operations ?? [],
-                  rate: m.rate_per_unit,
-                }));
                 const c = Math.trunc(Number(closeQty) || 0);
                 const d = Math.trunc(Number(closeDefect) || 0);
                 const res = c + d;
                 if (res <= 0) return null;
                 const sum = closing.members.reduce((s, m) => s + m.rate_per_unit, 0);
-                void filled;
                 return (
                   <div className="mt-2 text-text">
                     {res >= closing.qty ? "Выдача будет закрыта полностью." : "Частичное закрытие: пачка останется в работе."}{" "}
@@ -1126,6 +1406,180 @@ export default function BrigadesClient({
                 className="h-9 px-4 rounded-lg bg-primary text-primary-contrast text-sm font-medium disabled:opacity-50"
               >
                 {busy ? "…" : "Сохранить"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка «Операции и приёмка» (режим по операциям) */}
+      {opsModal && (
+        <div className="fixed inset-0 z-50 bg-black/30 flex items-start justify-center p-4 overflow-y-auto" onClick={() => setOpsModal(null)}>
+          <div className="bg-card rounded-xl border border-border shadow-card p-4 w-full max-w-3xl space-y-3 my-6" onClick={(e) => e.stopPropagation()}>
+            <div className="text-[15px] font-semibold">
+              Пачка {opsModal.bundle_no} · бригада «{opsModal.brigade_name}» · операции пачки
+            </div>
+            <div className="text-sm text-muted">
+              Изменения касаются только этой выдачи и не меняют справочник модели. Раньше выданные и другие пачки не изменятся.
+              В колонке «Сдано» отмечайте, сколько изделий по операции уже принято у швеи — оплата начисляется по принятому
+              количеству, даже если пачка ещё не закрыта. Выдано: <b className="text-text">{opsModal.qty}</b> шт.
+            </div>
+            <div className="border border-border rounded-lg overflow-x-auto">
+              <table className="w-full min-w-[640px] text-[13px]">
+                <thead className="bg-bg">
+                  <tr>
+                    <th className="px-2 py-1.5 text-left font-semibold">Операция</th>
+                    <th className="px-2 py-1.5 text-left font-semibold">Исполнитель</th>
+                    <th className="px-2 py-1.5 text-right font-semibold">Расценка, ₽</th>
+                    <th className="px-2 py-1.5 text-right font-semibold">Сдано, шт</th>
+                    <th className="px-2 py-1.5"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {editOps.map((o) => (
+                    <tr key={o.key} className="border-t border-border">
+                      <td className="px-2 py-1.5">
+                        <input
+                          className="h-8 w-full rounded-lg border border-border bg-background px-2 text-[13px]"
+                          placeholder="Название операции"
+                          value={o.name}
+                          onChange={(e) => updateEditOp(o.key, { name: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <select
+                          className="h-8 rounded-lg border border-border bg-background px-2 text-[13px] min-w-[160px]"
+                          value={o.employee_id}
+                          onChange={(e) => updateEditOp(o.key, { employee_id: e.target.value })}
+                        >
+                          <option value="">— не назначен —</option>
+                          {opsModal.members.map((m) => (
+                            <option key={m.employee_id} value={m.employee_id}>
+                              {sewerLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          className="h-8 w-24 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums"
+                          inputMode="decimal"
+                          placeholder="₽"
+                          value={o.rate}
+                          onChange={(e) => updateEditOp(o.key, { rate: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          className="h-8 w-20 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums"
+                          inputMode="numeric"
+                          value={o.done_qty}
+                          onChange={(e) => updateEditOp(o.key, { done_qty: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5 text-right">
+                        <button type="button" className="text-danger text-xs px-1" title="Удалить операцию" onClick={() => removeEditOp(o.key)}>
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {editOps.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-2 text-muted">Операций нет — добавьте</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex items-center gap-3 flex-wrap">
+              <button type="button" onClick={addEditOp} className="text-sm text-accent hover:underline">
+                + операция
+              </button>
+              <span className="text-xs text-muted">
+                Начислено по принятому:{" "}
+                {[...editOpsScaledPreview.byEmp.entries()].length === 0
+                  ? "—"
+                  : [...editOpsScaledPreview.byEmp.entries()].map(([id, amt], i) => {
+                      const s = sewerById.get(id);
+                      return (
+                        <span key={id}>
+                          {i > 0 ? " · " : ""}
+                          {s ? sewerLabel(s) : id}: <b className="text-text">{money(amt)} ₽</b>
+                        </span>
+                      );
+                    })}
+              </span>
+            </div>
+            {opsErr ? <div className="text-sm text-danger">{opsErr}</div> : null}
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              <button
+                type="button"
+                className="h-9 px-4 rounded-lg border border-border text-sm hover:bg-muted/50"
+                onClick={() => setOpsModal(null)}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={submitOps}
+                className="h-9 px-4 rounded-lg bg-primary text-primary-contrast text-sm font-medium disabled:opacity-50"
+              >
+                {busy ? "…" : "Сохранить операции"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка «Приёмка» (режим долей) */}
+      {acceptModal && (
+        <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4" onClick={() => setAcceptModal(null)}>
+          <div className="bg-card rounded-xl border border-border shadow-card p-4 w-full max-w-md space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="text-[15px] font-semibold">
+              Пачка {acceptModal.bundle_no} · приёмка у швей
+            </div>
+            <div className="text-sm text-muted">
+              Отметьте, сколько изделий принято у каждой швеи. Оплата начисляется по принятому количеству
+              (или по закрытому, если оно больше), даже если пачка ещё не закрыта. Выдано: <b className="text-text">{acceptModal.qty}</b> шт.
+            </div>
+            <div className="space-y-2">
+              {acceptModal.members.map((m) => {
+                const done = Math.trunc(Number(acceptVals[m.employee_id]) || 0);
+                return (
+                  <div key={m.employee_id} className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[13px] flex-1">{sewerLabel(m)}</span>
+                    <span className="text-xs text-muted">{money(m.rate_per_unit)} ₽/шт</span>
+                    <input
+                      className="h-8 w-20 rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums text-text"
+                      inputMode="numeric"
+                      value={acceptVals[m.employee_id] ?? ""}
+                      onChange={(e) => setAcceptVals((v) => ({ ...v, [m.employee_id]: e.target.value }))}
+                    />
+                    <span className="text-xs text-muted w-20 text-right tabular-nums">
+                      ≈ {money(done * m.rate_per_unit)} ₽
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {acceptErr ? <div className="text-sm text-danger">{acceptErr}</div> : null}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="h-9 px-4 rounded-lg border border-border text-sm hover:bg-muted/50"
+                onClick={() => setAcceptModal(null)}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={submitAccept}
+                className="h-9 px-4 rounded-lg bg-primary text-primary-contrast text-sm font-medium disabled:opacity-50"
+              >
+                {busy ? "…" : "Сохранить приёмку"}
               </button>
             </div>
           </div>

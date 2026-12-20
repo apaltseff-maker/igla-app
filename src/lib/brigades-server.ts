@@ -1,10 +1,12 @@
 // Серверные хелперы пооперационного пошива (бригады).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  computeOperationsShares,
   computeShares,
   roundMoney,
   type AssignmentChargeView,
   type AssignmentMemberView,
+  type AssignmentOperationView,
   type AssignmentView,
   type BrigadeMemberInput,
   type BrigadeMode,
@@ -18,6 +20,7 @@ export const BRIGADE_TABLES = [
   "brigade_member_operations",
   "brigade_assignments",
   "brigade_assignment_members",
+  "brigade_assignment_operations",
   "brigade_charges",
 ] as const;
 
@@ -27,8 +30,10 @@ export function isMissingBrigadeTable(err: { code?: string; message?: string } |
   if (!err) return false;
   if (err.code && MISSING_CODES.has(err.code)) return true;
   const msg = String(err.message ?? "");
-  return /brigade|schema cache/i.test(msg) && /does not exist|not find|could not find/i.test(msg);
+  return /brigade|product_operations|schema cache/i.test(msg) && /does not exist|not find|could not find/i.test(msg);
 }
+
+export const MIGRATION_OPS_HINT = "Примените миграцию supabase/migrations/20251221_brigade_operations.sql";
 
 export async function getOrgId(supabase: SupabaseClient): Promise<string | null> {
   const { data: userData } = await supabase.auth.getUser();
@@ -146,6 +151,81 @@ export async function getBundleAvailability(
   return { assigned_regular, assigned_brigade, available: qtyTotal - assigned_regular - assigned_brigade };
 }
 
+// ======================= Справочник операций по моделям =======================
+
+export type ProductOperationRow = { name: string; rate: number; sort_order: number };
+
+/**
+ * Операции моделей (product_operations).
+ * Если таблица ещё не создана (миграция 20251221 не применена) — возвращает missing=true и пустую карту.
+ */
+export async function loadProductOperations(
+  supabase: SupabaseClient,
+  orgId: string,
+  productIds: string[]
+): Promise<{ map: Map<string, ProductOperationRow[]>; error: string | null; missing: boolean }> {
+  const map = new Map<string, ProductOperationRow[]>();
+  const ids = [...new Set(productIds.filter(Boolean))];
+  if (ids.length === 0) return { map, error: null, missing: false };
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase
+      .from("product_operations")
+      .select("product_id, name, rate, sort_order")
+      .eq("org_id", orgId)
+      .in("product_id", ids.slice(i, i + 200))
+      .order("sort_order", { ascending: true });
+    if (error) return { map, error: error.message, missing: isMissingBrigadeTable(error) };
+    for (const r of (data ?? []) as any[]) {
+      const k = String(r.product_id);
+      const list = map.get(k) ?? [];
+      list.push({ name: String(r.name ?? ""), rate: Number(r.rate ?? 0), sort_order: Number(r.sort_order ?? 0) });
+      map.set(k, list);
+    }
+  }
+  return { map, error: null, missing: false };
+}
+
+/** Полная замена операций модели (справочник). */
+export async function saveProductOperations(
+  supabase: SupabaseClient,
+  orgId: string,
+  productId: string,
+  operations: { name: string; rate: number }[]
+): Promise<{ error: string | null; missing?: boolean }> {
+  const { data: product, error: pErr } = await supabase
+    .from("products")
+    .select("id")
+    .eq("org_id", orgId)
+    .eq("id", productId)
+    .maybeSingle();
+  if (pErr) return { error: pErr.message };
+  if (!product) return { error: "Модель не найдена" };
+
+  const clean = operations
+    .map((o, i) => ({
+      name: String(o.name ?? "").trim(),
+      rate: roundMoney(Number(o.rate) > 0 ? Number(o.rate) : 0),
+      sort_order: i,
+    }))
+    .filter((o) => o.name !== "" || o.rate > 0);
+  for (const o of clean) {
+    if (!o.name) return { error: "У каждой операции должно быть название" };
+  }
+
+  const { error: delErr } = await supabase.from("product_operations").delete().eq("org_id", orgId).eq("product_id", productId);
+  if (delErr) return { error: delErr.message, missing: isMissingBrigadeTable(delErr) };
+
+  if (clean.length > 0) {
+    const { error: insErr } = await supabase.from("product_operations").insert(
+      clean.map((o) => ({ org_id: orgId, product_id: productId, name: o.name, rate: o.rate, sort_order: o.sort_order }))
+    );
+    if (insErr) return { error: insErr.message, missing: isMissingBrigadeTable(insErr) };
+  }
+  return { error: null };
+}
+
+// ======================= Бригады =======================
+
 type MemberRow = {
   brigade_id: string;
   employee_id: string;
@@ -252,8 +332,9 @@ export async function loadBrigades(
 }
 
 /**
- * Сохраняет состав бригады: участницы, доли/операции и эталонные расценки.
- * Возвращает ошибку строкой или null.
+ * Сохраняет состав бригады: участницы, доли и (для совместимости) операции.
+ * Для режима «По операциям» операции задавать не обязательно — они подтягиваются
+ * из справочника модели при выдаче пачки.
  */
 export async function saveBrigadeMembers(
   supabase: SupabaseClient,
@@ -283,18 +364,17 @@ export async function saveBrigadeMembers(
   if (mode === "shares") {
     const sum = members.reduce((s, m) => s + (Number(m.share_pct) > 0 ? Number(m.share_pct) : 0), 0);
     if (sum <= 0) return { error: "Укажите доли участниц (сумма процентов должна быть больше 0)" };
-  } else {
-    const sum = members.reduce((s, m) => s + (m.operations ?? []).reduce((o, x) => o + (Number(x.rate) > 0 ? Number(x.rate) : 0), 0), 0);
-    if (sum <= 0) return { error: "Укажите расценки операций участниц (сумма должна быть больше 0)" };
   }
 
-  // Эталонная расценка: если не задана — для операций берём сумму расценок как есть (без масштабирования),
-  // для долей — 100 (расценки участниц в рублях условные, доли важнее).
+  // Для операций операции не обязательны: если их нет — сохраняем состав с нулевыми расценками.
+  const opsSum = members.reduce(
+    (s, m) => s + (m.operations ?? []).reduce((o, x) => o + (Number(x.rate) > 0 ? Number(x.rate) : 0), 0),
+    0
+  );
+
   let ref = Number.isFinite(referenceRate) && referenceRate > 0 ? Number(referenceRate) : 0;
   if (ref <= 0) {
-    ref = mode === "operations"
-      ? members.reduce((s, m) => s + (m.operations ?? []).reduce((o, x) => o + (Number(x.rate) > 0 ? Number(x.rate) : 0), 0), 0)
-      : 100;
+    ref = mode === "operations" ? opsSum : 100;
   }
   const computed = computeShares(mode, ref, members);
 
@@ -337,11 +417,27 @@ export async function saveBrigadeMembers(
   return { error: null };
 }
 
-/** Выдача пачки бригаде: снимок состава и расценок. */
+// ======================= Выдача пачки бригаде =======================
+
+export type CreateAssignmentOperation = { employee_id: string | null; name: string; rate: number };
+
+/**
+ * Выдача пачки бригаде: снимок состава, операций и расценок.
+ *  shares_mode — способ расчёта для этой выдачи (по умолчанию режим бригады);
+ *  operations  — операции пачки с исполнителями и итоговыми расценками (для режима «По операциям»).
+ *                Если не переданы — берутся операции, сохранённые в бригаде (старый сценарий).
+ */
 export async function createBrigadeAssignment(
   supabase: SupabaseClient,
   orgId: string,
-  input: { brigade_id: string; bundle_id: string; qty: number; rate_base?: number | null }
+  input: {
+    brigade_id: string;
+    bundle_id: string;
+    qty: number;
+    rate_base?: number | null;
+    shares_mode?: BrigadeMode | null;
+    operations?: CreateAssignmentOperation[] | null;
+  }
 ): Promise<{ error: string | null; assignment_id?: string; rate_base?: number; rate_source?: string }> {
   const { data: brigade, error: bErr } = await supabase
     .from("brigades")
@@ -352,7 +448,7 @@ export async function createBrigadeAssignment(
   if (bErr) return { error: bErr.message };
   if (!brigade) return { error: "Бригада не найдена" };
   if (brigade.active === false) return { error: "Бригада неактивна" };
-  const mode: BrigadeMode = brigade.mode === "operations" ? "operations" : "shares";
+  const mode: BrigadeMode = (input.shares_mode ?? (brigade.mode === "operations" ? "operations" : "shares")) as BrigadeMode;
 
   const { data: mem, error: mErr } = await supabase
     .from("brigade_members")
@@ -362,21 +458,8 @@ export async function createBrigadeAssignment(
     .order("sort_order", { ascending: true });
   if (mErr) return { error: mErr.message };
   if (!mem || mem.length === 0) return { error: "В бригаде нет швей — сначала настройте состав" };
-
-  const { data: ops } = await supabase
-    .from("brigade_member_operations")
-    .select("employee_id, name, rate, sort_order")
-    .eq("org_id", orgId)
-    .eq("brigade_id", input.brigade_id)
-    .order("sort_order", { ascending: true });
-
-  const membersInput: BrigadeMemberInput[] = ((mem ?? []) as any[]).map((m) => ({
-    employee_id: String(m.employee_id),
-    share_pct: Number(m.share_pct ?? 0),
-    operations: ((ops ?? []) as any[])
-      .filter((o) => String(o.employee_id) === String(m.employee_id))
-      .map((o) => ({ name: String(o.name ?? ""), rate: Number(o.rate ?? 0) })),
-  }));
+  const memberIds = ((mem ?? []) as any[]).map((m) => String(m.employee_id));
+  const memberSet = new Set(memberIds);
 
   // пачка и базовая расценка
   const bundles = await loadBundlesForBrigades(supabase, orgId, [input.bundle_id]);
@@ -400,7 +483,69 @@ export async function createBrigadeAssignment(
     return { error: `В пачке ${bundle.qty_total} шт., занято ${avail.assigned_regular + avail.assigned_brigade}. Доступно для бригады: ${avail.available}` };
   }
 
-  const shares = computeShares(mode, rateBase, membersInput);
+  let shares: { employee_id: string; share_pct: number; rate_per_unit: number; operations: BrigadeOperation[] | null }[];
+  let opRows: { org_id: string; assignment_id: string; employee_id: string | null; name: string; rate: number; done_qty: number; sort_order: number }[] = [];
+
+  if (mode === "operations") {
+    let ops: CreateAssignmentOperation[];
+    if (input.operations != null) {
+      ops = input.operations
+        .map((o, i) => ({
+          employee_id: o.employee_id ? String(o.employee_id) : null,
+          name: String(o.name ?? "").trim(),
+          rate: roundMoney(Number(o.rate) > 0 ? Number(o.rate) : 0),
+        }))
+        .filter((o) => o.name !== "" || o.rate > 0);
+      for (const o of ops) {
+        if (!o.name) return { error: "У каждой операции должно быть название" };
+        if (o.employee_id && !memberSet.has(o.employee_id)) {
+          return { error: "Исполнитель операции должен быть швеёй этой бригады" };
+        }
+      }
+    } else {
+      // старый сценарий: операции заданы в бригаде
+      const { data: brigadeOps } = await supabase
+        .from("brigade_member_operations")
+        .select("employee_id, name, rate, sort_order")
+        .eq("org_id", orgId)
+        .eq("brigade_id", input.brigade_id)
+        .order("sort_order", { ascending: true });
+      const legacyMembers: BrigadeMemberInput[] = ((mem ?? []) as any[]).map((m) => ({
+        employee_id: String(m.employee_id),
+        share_pct: Number(m.share_pct ?? 0),
+        operations: ((brigadeOps ?? []) as any[])
+          .filter((o) => String(o.employee_id) === String(m.employee_id))
+          .map((o) => ({ name: String(o.name ?? ""), rate: Number(o.rate ?? 0) })),
+      }));
+      const computed = computeShares("operations", rateBase, legacyMembers);
+      ops = [];
+      for (const c of computed) {
+        for (const o of c.operations ?? []) {
+          ops.push({ employee_id: c.employee_id, name: o.name, rate: roundMoney(o.rate) });
+        }
+      }
+    }
+    if (ops.length === 0) return { error: "Добавьте хотя бы одну операцию с расценкой" };
+    shares = computeOperationsShares(
+      ops.map((o) => ({ employee_id: o.employee_id, name: o.name, rate: o.rate })),
+      memberIds
+    );
+    opRows = ops.map((o, i) => ({
+      org_id: orgId,
+      assignment_id: "",
+      employee_id: o.employee_id,
+      name: o.name,
+      rate: o.rate,
+      done_qty: 0,
+      sort_order: i,
+    }));
+  } else {
+    const membersInput: BrigadeMemberInput[] = ((mem ?? []) as any[]).map((m) => ({
+      employee_id: String(m.employee_id),
+      share_pct: Number(m.share_pct ?? 0),
+    }));
+    shares = computeShares("shares", rateBase, membersInput);
+  }
   const sumRate = roundMoney(shares.reduce((s, x) => s + x.rate_per_unit, 0));
 
   const { data: ins, error: insErr } = await supabase
@@ -417,8 +562,14 @@ export async function createBrigadeAssignment(
     })
     .select("id")
     .single();
-  if (insErr) return { error: insErr.message };
+  if (insErr) return { error: isMissingBrigadeTable(insErr) ? `${insErr.message}. ${MIGRATION_OPS_HINT}` : insErr.message };
   const assignmentId = String(ins.id);
+
+  const cleanup = async () => {
+    await supabase.from("brigade_assignment_operations").delete().eq("org_id", orgId).eq("assignment_id", assignmentId);
+    await supabase.from("brigade_assignment_members").delete().eq("org_id", orgId).eq("assignment_id", assignmentId);
+    await supabase.from("brigade_assignments").delete().eq("org_id", orgId).eq("id", assignmentId);
+  };
 
   const memberRows = shares.map((s) => ({
     org_id: orgId,
@@ -430,11 +581,164 @@ export async function createBrigadeAssignment(
   }));
   const { error: insMemErr } = await supabase.from("brigade_assignment_members").insert(memberRows);
   if (insMemErr) {
-    await supabase.from("brigade_assignments").delete().eq("org_id", orgId).eq("id", assignmentId);
-    return { error: insMemErr.message };
+    await cleanup();
+    return { error: isMissingBrigadeTable(insMemErr) ? `${insMemErr.message}. ${MIGRATION_OPS_HINT}` : insMemErr.message };
+  }
+
+  if (opRows.length > 0) {
+    const { error: insOpErr } = await supabase
+      .from("brigade_assignment_operations")
+      .insert(opRows.map((r) => ({ ...r, assignment_id: assignmentId })));
+    if (insOpErr) {
+      await cleanup();
+      return { error: isMissingBrigadeTable(insOpErr) ? `${insOpErr.message}. ${MIGRATION_OPS_HINT}` : insOpErr.message };
+    }
   }
 
   return { error: null, assignment_id: assignmentId, rate_base: sumRate, rate_source: rateSource };
+}
+
+// ======================= Начисления (инкрементальный пересчёт) =======================
+
+/**
+ * Пересчёт начислений выдачи: brigade_charges ведётся как журнал — при увеличении
+ * начисление добавляется дельтой (с текущей датой), при уменьшении — строки швеи
+ * пересоздаются.
+ *  mode = 'shares'     — qty = closed_qty (годных), amount = qty × rate_per_unit участницы;
+ *  mode = 'operations' — по каждой операции берётся max(принято done_qty, закрыто closed_qty),
+ *                        amount швеи = Σ (кол-во × расценка операции).
+ */
+export async function recomputeAssignmentCharges(
+  supabase: SupabaseClient,
+  orgId: string,
+  assignmentId: string
+): Promise<{ error: string | null }> {
+  const { data: a, error: aErr } = await supabase
+    .from("brigade_assignments")
+    .select("id, qty, closed_qty, status, shares_mode")
+    .eq("org_id", orgId)
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (aErr) return { error: aErr.message };
+  if (!a) return { error: "Выдача не найдена" };
+
+  const closed = Number(a.closed_qty ?? 0);
+  const mode: BrigadeMode = a.shares_mode === "operations" ? "operations" : "shares";
+
+  // цель по каждой швее
+  const target = new Map<string, { qty: number; amount: number; unitRate: number }>();
+
+  if (mode === "operations") {
+    const { data: ops, error: oErr } = await supabase
+      .from("brigade_assignment_operations")
+      .select("employee_id, rate, done_qty")
+      .eq("org_id", orgId)
+      .eq("assignment_id", assignmentId);
+    if (oErr) return { error: isMissingBrigadeTable(oErr) ? `${oErr.message}. ${MIGRATION_OPS_HINT}` : oErr.message };
+    for (const o of (ops ?? []) as any[]) {
+      const eid = o.employee_id ? String(o.employee_id) : "";
+      const rate = Number(o.rate ?? 0);
+      if (!eid || rate <= 0) continue;
+      const eff = Math.max(Number(o.done_qty ?? 0), closed);
+      const cur = target.get(eid) ?? { qty: 0, amount: 0, unitRate: 0 };
+      cur.qty = Math.max(cur.qty, eff);
+      cur.amount = roundMoney(cur.amount + eff * rate);
+      cur.unitRate = roundMoney(cur.unitRate + rate);
+      target.set(eid, cur);
+    }
+  } else {
+    // Режим долей: принятое количество хранится в brigade_assignment_members.done_qty.
+    let memRes: any = await supabase
+      .from("brigade_assignment_members")
+      .select("employee_id, rate_per_unit, done_qty")
+      .eq("org_id", orgId)
+      .eq("assignment_id", assignmentId);
+    if (memRes.error && isMissingBrigadeTable(memRes.error)) {
+      // колонка done_qty ещё не добавлена (миграция 20251221 не применена) — работаем без приёмки
+      memRes = await supabase
+        .from("brigade_assignment_members")
+        .select("employee_id, rate_per_unit")
+        .eq("org_id", orgId)
+        .eq("assignment_id", assignmentId);
+    }
+    if (memRes.error) return { error: memRes.error.message };
+    for (const m of (memRes.data ?? []) as any[]) {
+      const rate = Number(m.rate_per_unit ?? 0);
+      if (rate <= 0) continue;
+      const eff = Math.max(closed, Number(m.done_qty ?? 0));
+      if (eff <= 0) continue;
+      target.set(String(m.employee_id), { qty: eff, amount: roundMoney(eff * rate), unitRate: rate });
+    }
+  }
+
+  // что уже начислено
+  const { data: chg, error: cErr } = await supabase
+    .from("brigade_charges")
+    .select("id, employee_id, qty, amount")
+    .eq("org_id", orgId)
+    .eq("assignment_id", assignmentId);
+  if (cErr) return { error: cErr.message };
+
+  const existing = new Map<string, { qty: number; amount: number; ids: string[] }>();
+  for (const c of (chg ?? []) as any[]) {
+    const k = String(c.employee_id);
+    const cur = existing.get(k) ?? { qty: 0, amount: 0, ids: [] };
+    cur.qty += Number(c.qty ?? 0);
+    cur.amount = roundMoney(cur.amount + Number(c.amount ?? 0));
+    cur.ids.push(String(c.id));
+    existing.set(k, cur);
+  }
+
+  const keys = new Set<string>([...target.keys(), ...existing.keys()]);
+  const inserts: any[] = [];
+  const deleteIds: string[] = [];
+
+  for (const k of keys) {
+    const t = target.get(k) ?? { qty: 0, amount: 0, unitRate: 0 };
+    const e = existing.get(k) ?? { qty: 0, amount: 0, ids: [] };
+    if (t.amount === e.amount && t.qty === e.qty) continue;
+
+    if (t.amount > e.amount) {
+      // доначисление дельтой
+      const dQty = Math.max(0, t.qty - e.qty);
+      const dAmt = roundMoney(t.amount - e.amount);
+      inserts.push({
+        org_id: orgId,
+        assignment_id: assignmentId,
+        employee_id: k,
+        qty: dQty,
+        rate_per_unit: dQty > 0 ? roundMoney(dAmt / dQty) : t.unitRate,
+        amount: dAmt,
+      });
+    } else {
+      // уменьшение (или изменилось только количество) — пересоздаём строки швеи
+      deleteIds.push(...e.ids);
+      if (t.amount > 0) {
+        inserts.push({
+          org_id: orgId,
+          assignment_id: assignmentId,
+          employee_id: k,
+          qty: t.qty,
+          rate_per_unit: t.qty > 0 ? roundMoney(t.amount / t.qty) : 0,
+          amount: t.amount,
+        });
+      }
+    }
+  }
+
+  if (deleteIds.length > 0) {
+    const { error: delErr } = await supabase
+      .from("brigade_charges")
+      .delete()
+      .eq("org_id", orgId)
+      .in("id", deleteIds.slice(0, 200));
+    if (delErr) return { error: delErr.message };
+  }
+  if (inserts.length > 0) {
+    const { error: insErr } = await supabase.from("brigade_charges").insert(inserts);
+    if (insErr) return { error: insErr.message };
+  }
+  return { error: null };
 }
 
 /** Закрытие (полное или частичное) выдачи бригаде + пересчёт начислений. */
@@ -476,33 +780,100 @@ export async function closeBrigadeAssignment(
     .eq("id", assignmentId);
   if (updErr) return { error: updErr.message };
 
-  // пересчёт начислений: qty × rate_per_unit по каждой участнице снимка
-  const { data: mem } = await supabase
-    .from("brigade_assignment_members")
-    .select("employee_id, rate_per_unit")
-    .eq("org_id", orgId)
-    .eq("assignment_id", assignmentId);
-
-  const { error: delErr } = await supabase.from("brigade_charges").delete().eq("org_id", orgId).eq("assignment_id", assignmentId);
-  if (delErr) return { error: delErr.message };
-
-  if (c > 0 && mem && mem.length > 0) {
-    const rows = ((mem ?? []) as any[]).map((m) => {
-      const rate = Number(m.rate_per_unit ?? 0);
-      return {
-        org_id: orgId,
-        assignment_id: assignmentId,
-        employee_id: String(m.employee_id),
-        qty: c,
-        rate_per_unit: rate,
-        amount: roundMoney(c * rate),
-      };
-    });
-    const { error: insErr } = await supabase.from("brigade_charges").insert(rows);
-    if (insErr) return { error: insErr.message };
-  }
+  const rec = await recomputeAssignmentCharges(supabase, orgId, assignmentId);
+  if (rec.error) return { error: rec.error };
 
   return { error: null, status };
+}
+
+/**
+ * Сохранение операций конкретной выдачи (пачки): названия, исполнители, расценки,
+ * принятое количество («сдано»). Не затрагивает справочник модели и другие выдачи.
+ * Пересчитывает расценки участниц и начисления.
+ */
+export async function saveAssignmentOperations(
+  supabase: SupabaseClient,
+  orgId: string,
+  assignmentId: string,
+  operations: { employee_id: string | null; name: string; rate: number; done_qty?: number }[]
+): Promise<{ error: string | null }> {
+  const { data: a, error: aErr } = await supabase
+    .from("brigade_assignments")
+    .select("id, qty, status")
+    .eq("org_id", orgId)
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (aErr) return { error: aErr.message };
+  if (!a) return { error: "Выдача не найдена" };
+  if (a.status === "cancelled") return { error: "Выдача отменена" };
+  if (a.status === "closed") return { error: "Выдача закрыта — менять операции нельзя" };
+
+  const qty = Number(a.qty ?? 0);
+  const { data: mem, error: mErr } = await supabase
+    .from("brigade_assignment_members")
+    .select("employee_id")
+    .eq("org_id", orgId)
+    .eq("assignment_id", assignmentId);
+  if (mErr) return { error: mErr.message };
+  const memberIds = ((mem ?? []) as any[]).map((m) => String(m.employee_id));
+  const allowed = new Set(memberIds);
+
+  const clean: { employee_id: string | null; name: string; rate: number; done_qty: number }[] = [];
+  for (let i = 0; i < operations.length; i++) {
+    const o = operations[i];
+    const name = String(o.name ?? "").trim();
+    const rate = roundMoney(Number(o.rate) > 0 ? Number(o.rate) : 0);
+    const done = Math.trunc(Number(o.done_qty ?? 0) || 0);
+    if (name === "" && rate === 0 && done === 0) continue;
+    if (!name) return { error: "У каждой операции должно быть название" };
+    if (done < 0) return { error: `Сдано по операции «${name}» не может быть отрицательным` };
+    if (done > qty) return { error: `Сдано по операции «${name}» (${done}) больше выданного (${qty})` };
+    const emp = o.employee_id ? String(o.employee_id) : null;
+    if (emp && !allowed.has(emp)) return { error: "Исполнитель операции должен быть участницей бригады в этой выдаче" };
+    clean.push({ employee_id: emp, name, rate, done_qty: done });
+  }
+
+  const { error: delErr } = await supabase.from("brigade_assignment_operations").delete().eq("org_id", orgId).eq("assignment_id", assignmentId);
+  if (delErr) return { error: isMissingBrigadeTable(delErr) ? `${delErr.message}. ${MIGRATION_OPS_HINT}` : delErr.message };
+
+  if (clean.length > 0) {
+    const { error: insErr } = await supabase.from("brigade_assignment_operations").insert(
+      clean.map((o, i) => ({
+        org_id: orgId,
+        assignment_id: assignmentId,
+        employee_id: o.employee_id,
+        name: o.name,
+        rate: o.rate,
+        done_qty: o.done_qty,
+        sort_order: i,
+      }))
+    );
+    if (insErr) return { error: isMissingBrigadeTable(insErr) ? `${insErr.message}. ${MIGRATION_OPS_HINT}` : insErr.message };
+  }
+
+  // пересчёт снимка участниц по операциям
+  const shares = computeOperationsShares(
+    clean.map((o) => ({ employee_id: o.employee_id, name: o.name, rate: o.rate })),
+    memberIds
+  );
+  for (const s of shares) {
+    const { error: updErr } = await supabase
+      .from("brigade_assignment_members")
+      .update({
+        share_pct: s.share_pct,
+        rate_per_unit: roundMoney(s.rate_per_unit),
+        operations: s.operations,
+      })
+      .eq("org_id", orgId)
+      .eq("assignment_id", assignmentId)
+      .eq("employee_id", s.employee_id);
+    if (updErr) return { error: updErr.message };
+  }
+
+  const rec = await recomputeAssignmentCharges(supabase, orgId, assignmentId);
+  if (rec.error) return { error: rec.error };
+
+  return { error: null };
 }
 
 export async function cancelBrigadeAssignment(
@@ -531,12 +902,12 @@ export async function cancelBrigadeAssignment(
   return { error: null };
 }
 
-/** Списки выдач бригадам с участниками и начислениями (для страницы и профиля швеи). */
+/** Списки выдач бригадам с участниками, операциями и начислениями (для страницы и профиля швеи). */
 export async function loadBrigadeAssignments(
   supabase: SupabaseClient,
   orgId: string,
   opts?: { limit?: number; employeeId?: string }
-): Promise<{ assignments: AssignmentView[]; error: string | null; missing: boolean }> {
+): Promise<{ assignments: AssignmentView[]; error: string | null; missing: boolean; opsMissing?: boolean }> {
   const limit = opts?.limit ?? 200;
   const { data: rows, error } = await supabase
     .from("brigade_assignments")
@@ -550,28 +921,52 @@ export async function loadBrigadeAssignments(
   const ids = list.map((r) => String(r.id));
   if (ids.length === 0) return { assignments: [], error: null, missing: false };
 
-  // участники и начисления (чанками)
+  // участники, операции и начисления (чанками)
   const memAll: any[] = [];
   const chgAll: any[] = [];
+  const opsAll: any[] = [];
+  let opsMissing = false;
+  let doneMissing = false;
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100);
-    const [{ data: mem }, { data: chg }] = await Promise.all([
-      supabase
+    let memRes: any = await supabase
+      .from("brigade_assignment_members")
+      .select("assignment_id, employee_id, share_pct, rate_per_unit, operations, done_qty")
+      .eq("org_id", orgId)
+      .in("assignment_id", chunk);
+    if (memRes.error && isMissingBrigadeTable(memRes.error)) {
+      // миграция 20251221 ещё не применена — читаем без done_qty
+      doneMissing = true;
+      memRes = await supabase
         .from("brigade_assignment_members")
         .select("assignment_id, employee_id, share_pct, rate_per_unit, operations")
         .eq("org_id", orgId)
-        .in("assignment_id", chunk),
+        .in("assignment_id", chunk);
+    }
+    const [chgRes, opsRes] = await Promise.all([
       supabase
         .from("brigade_charges")
         .select("assignment_id, employee_id, qty, rate_per_unit, amount")
         .eq("org_id", orgId)
         .in("assignment_id", chunk),
+      supabase
+        .from("brigade_assignment_operations")
+        .select("id, assignment_id, employee_id, name, rate, done_qty, sort_order")
+        .eq("org_id", orgId)
+        .in("assignment_id", chunk)
+        .order("sort_order", { ascending: true }),
     ]);
-    memAll.push(...((mem ?? []) as any[]));
-    chgAll.push(...((chg ?? []) as any[]));
+    memAll.push(...((memRes.data ?? []) as any[]));
+    chgAll.push(...((chgRes.data ?? []) as any[]));
+    if (opsRes.error) {
+      if (isMissingBrigadeTable(opsRes.error)) opsMissing = true;
+    } else {
+      opsAll.push(...((opsRes.data ?? []) as any[]));
+    }
   }
+  void doneMissing;
 
-  const empIds = [...new Set([...memAll, ...chgAll].map((x) => String(x.employee_id)))];
+  const empIds = [...new Set([...memAll, ...chgAll, ...opsAll].map((x) => String(x.employee_id ?? "")).filter(Boolean))];
   const empMap = new Map<string, { code: string; full_name: string }>();
   for (let i = 0; i < empIds.length; i += 200) {
     const { data: emps } = await supabase
@@ -599,17 +994,41 @@ export async function loadBrigadeAssignments(
         full_name: empMap.get(String(m.employee_id))?.full_name ?? "",
         share_pct: Number(m.share_pct ?? 0),
         rate_per_unit: Number(m.rate_per_unit ?? 0),
+        done_qty: Number(m.done_qty ?? 0),
         operations: Array.isArray(m.operations) ? (m.operations as BrigadeOperation[]) : null,
       }))
       .sort((a, b2) => a.full_name.localeCompare(b2.full_name, "ru"));
-    const charges: AssignmentChargeView[] = chgAll
-      .filter((c) => String(c.assignment_id) === id)
-      .map((c) => ({
-        employee_id: String(c.employee_id),
-        qty: Number(c.qty ?? 0),
-        rate_per_unit: Number(c.rate_per_unit ?? 0),
-        amount: Number(c.amount ?? 0),
-      }));
+
+    const operations: AssignmentOperationView[] = opsAll
+      .filter((o) => String(o.assignment_id) === id)
+      .map((o) => ({
+        id: String(o.id),
+        employee_id: o.employee_id ? String(o.employee_id) : null,
+        name: String(o.name ?? ""),
+        rate: Number(o.rate ?? 0),
+        raw_rate: Number(o.rate ?? 0),
+        done_qty: Number(o.done_qty ?? 0),
+        sort_order: Number(o.sort_order ?? 0),
+      }))
+      .sort((a, b2) => a.sort_order - b2.sort_order);
+
+    // начисления агрегируем по швее (в журнале brigade_charges может быть несколько дельт)
+    const chgByEmp = new Map<string, { qty: number; amount: number }>();
+    for (const c of chgAll) {
+      if (String(c.assignment_id) !== id) continue;
+      const k = String(c.employee_id);
+      const cur = chgByEmp.get(k) ?? { qty: 0, amount: 0 };
+      cur.qty += Number(c.qty ?? 0);
+      cur.amount = roundMoney(cur.amount + Number(c.amount ?? 0));
+      chgByEmp.set(k, cur);
+    }
+    const charges: AssignmentChargeView[] = [...chgByEmp.entries()].map(([employee_id, v]) => ({
+      employee_id,
+      qty: v.qty,
+      rate_per_unit: v.qty > 0 ? roundMoney(v.amount / v.qty) : 0,
+      amount: v.amount,
+    }));
+
     return {
       id,
       brigade_id: String(r.brigade_id),
@@ -619,6 +1038,7 @@ export async function loadBrigadeAssignments(
       bundle_no: b?.bundle_no ?? "—",
       cut_id: b?.cut_id ?? null,
       item_cut_name: b?.product_display || b?.cut_name || "—",
+      product_id: b?.product_id ?? null,
       color: b?.color ?? null,
       size: b?.size ?? null,
       qty: Number(r.qty ?? 0),
@@ -631,6 +1051,7 @@ export async function loadBrigadeAssignments(
       closed_at: r.closed_at ? String(r.closed_at) : null,
       note: r.note ?? null,
       members,
+      operations,
       charges,
     };
   });
@@ -638,11 +1059,63 @@ export async function loadBrigadeAssignments(
   let filtered = assignments;
   if (opts?.employeeId) {
     filtered = assignments.filter(
-      (a) => a.members.some((m) => m.employee_id === opts.employeeId) || a.charges.some((c) => c.employee_id === opts.employeeId)
+      (a) =>
+        a.members.some((m) => m.employee_id === opts.employeeId) ||
+        a.operations.some((o) => o.employee_id === opts.employeeId) ||
+        a.charges.some((c) => c.employee_id === opts.employeeId)
     );
   }
 
-  return { assignments: filtered, error: null, missing: false };
+  return { assignments: filtered, error: null, missing: false, opsMissing };
+}
+
+/**
+ * Приёмка в режиме «Долями»: сколько изделий принято у каждой швеи (done_qty).
+ * Начисления считаются как max(принято, закрыто) × расценка швеи.
+ */
+export async function saveMembersDone(
+  supabase: SupabaseClient,
+  orgId: string,
+  assignmentId: string,
+  items: { employee_id: string; done_qty: number }[]
+): Promise<{ error: string | null }> {
+  const { data: a, error: aErr } = await supabase
+    .from("brigade_assignments")
+    .select("id, qty, status")
+    .eq("org_id", orgId)
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (aErr) return { error: aErr.message };
+  if (!a) return { error: "Выдача не найдена" };
+  if (a.status === "cancelled") return { error: "Выдача отменена" };
+  if (a.status === "closed") return { error: "Выдача закрыта — менять приёмку нельзя" };
+
+  const qty = Number(a.qty ?? 0);
+  const { data: mem, error: mErr } = await supabase
+    .from("brigade_assignment_members")
+    .select("employee_id")
+    .eq("org_id", orgId)
+    .eq("assignment_id", assignmentId);
+  if (mErr) return { error: mErr.message };
+  const allowed = new Set(((mem ?? []) as any[]).map((m) => String(m.employee_id)));
+
+  for (const it of items) {
+    const done = Math.trunc(Number(it.done_qty) || 0);
+    if (!allowed.has(String(it.employee_id))) return { error: "Швея не участвует в этой выдаче" };
+    if (done < 0) return { error: "Принятое количество не может быть отрицательным" };
+    if (done > qty) return { error: `Принято (${done}) больше выданного (${qty})` };
+    const { error: updErr } = await supabase
+      .from("brigade_assignment_members")
+      .update({ done_qty: done })
+      .eq("org_id", orgId)
+      .eq("assignment_id", assignmentId)
+      .eq("employee_id", it.employee_id);
+    if (updErr) return { error: isMissingBrigadeTable(updErr) ? `${updErr.message}. ${MIGRATION_OPS_HINT}` : updErr.message };
+  }
+
+  const rec = await recomputeAssignmentCharges(supabase, orgId, assignmentId);
+  if (rec.error) return { error: rec.error };
+  return { error: null };
 }
 
 /** Начисления по бригадам за период (для ЗП/дашборда): суммарно по швее. */
