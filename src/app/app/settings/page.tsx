@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
 import { SettingsClient } from "./ui";
 
 export const dynamic = "force-dynamic";
@@ -7,19 +8,11 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage() {
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  const user = await getAuthUser();
+  if (!user) redirect('/login');
 
-  const { data: profile, error: eProf } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
-
-  if (eProf) throw new Error(eProf.message);
-  if (!profile?.org_id) redirect("/app");
-
-  const orgId = profile.org_id as string;
+  const orgId = await getSessionOrgId();
+  if (!orgId) redirect("/app");
 
   const [orgSettingsRes, cpsRes] = await Promise.all([
     supabase.from("org_settings").select("*").eq("org_id", orgId).maybeSingle(),

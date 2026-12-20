@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/server";
+import { getAuthUser } from "@/lib/auth";
 import { NavLinkClient } from "./nav-link-client";
 import { PreconnectSupabase } from "./_components/preconnect-supabase";
 
@@ -33,9 +33,8 @@ const refItems = [
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   try {
-    const supabase = await createClient();
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) redirect("/login");
+    const user = await getAuthUser();
+    if (!user) redirect("/login");
 
     return (
     <div className="min-h-screen bg-bg">
@@ -100,7 +99,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           {/* User / Logout */}
           <div className="p-4 border-t border-border">
             <div className="text-xs text-muted mb-2 truncate">
-              {userData.user.email}
+              {user.email}
             </div>
             <form action="/auth/signout" method="post">
               <button className="w-full text-left text-sm text-muted hover:text-danger transition-colors">

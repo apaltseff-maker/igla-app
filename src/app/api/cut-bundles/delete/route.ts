@@ -29,6 +29,16 @@ export async function POST(req: Request) {
   const { data: p } = await supabase.from('packaging_events').select('id').eq('bundle_id', bundle_id).limit(1);
   if (p?.length) return NextResponse.json({ error: 'По пачке уже была упаковка, удалить нельзя' }, { status: 400 });
 
+  // Пачка, выданная бригаде (пооперационный пошив), удалению не подлежит
+  const { data: br, error: brErr } = await supabase
+    .from('brigade_assignments')
+    .select('id')
+    .eq('bundle_id', bundle_id)
+    .limit(1);
+  if (!brErr && br?.length) {
+    return NextResponse.json({ error: 'По пачке уже была выдача бригаде, удалить нельзя' }, { status: 400 });
+  }
+
   await supabase.from('cut_items').delete().eq('bundle_id', bundle_id);
   await supabase.from('bundle_items').delete().eq('bundle_id', bundle_id);
   const { error: delErr } = await supabase.from('cut_bundles').delete().eq('id', bundle_id);

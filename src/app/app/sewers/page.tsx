@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
 import { formatRUDate } from "@/lib/format";
 import { fetchBrigadeChargesSummary } from "@/lib/brigades-server";
 
@@ -16,16 +17,10 @@ function num(v: number) {
 
 export default async function SewersListPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
-  if (!profile?.org_id) redirect("/app");
-  const orgId = profile.org_id as string;
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
+  const orgId = await getSessionOrgId();
+  if (!orgId) redirect("/app");
 
   const today = new Date();
   const y = today.getFullYear();

@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
+import { chunk, mapLimit } from "@/lib/async";
 import { AnalyticsClient, type MonthFact, type ProductRate } from "./ui";
 
 export const dynamic = "force-dynamic";
@@ -17,23 +19,16 @@ function lastMonths(n: number): string[] {
 
 export default async function AnalyticsPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
-
-  if (!profile?.org_id) {
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
+  const orgId = await getSessionOrgId();
+  if (!orgId) {
     return (
       <main className="p-6">
         <div className="text-red-600">У вас нет организации. Обратитесь к администратору.</div>
       </main>
     );
   }
-  const orgId = profile.org_id as string;
 
   const months = lastMonths(6);
   const sinceIso = `${months[0]}-01T00:00:00.000Z`;
@@ -82,19 +77,19 @@ export default async function AnalyticsPage() {
   // Пачки за период → product_id и индивидуальная ставка rate_final
   const bundleIds = [...new Set(events.map((e) => e.bundle_id).filter(Boolean))] as string[];
   const bundleMap = new Map<string, { product_id: string | null; rate_final: number | null }>();
-  for (let i = 0; i < bundleIds.length; i += 200) {
-    const chunk = bundleIds.slice(i, i + 200);
+  const bundleParts = await mapLimit(chunk(bundleIds, 200), 4, async (idsPart) => {
     const { data: bs } = await supabase
       .from("cut_bundles")
       .select("id, product_id, rate_final")
       .eq("org_id", orgId)
-      .in("id", chunk);
-    for (const b of (bs ?? []) as any[]) {
-      bundleMap.set(String(b.id), {
-        product_id: b.product_id ? String(b.product_id) : null,
-        rate_final: b.rate_final != null ? Number(b.rate_final) : null,
-      });
-    }
+      .in("id", idsPart);
+    return (bs ?? []) as any[];
+  });
+  for (const b of bundleParts.flat()) {
+    bundleMap.set(String(b.id), {
+      product_id: b.product_id ? String(b.product_id) : null,
+      rate_final: b.rate_final != null ? Number(b.rate_final) : null,
+    });
   }
 
   // Факт по месяцам: упаковано шт, начислено швеям (кол-во × ставка пачки/модели)

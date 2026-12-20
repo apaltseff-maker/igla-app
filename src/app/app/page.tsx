@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
+import { chunk, mapLimit } from "@/lib/async";
 import { KpiCard } from "./_components/kpi-card";
 import { StaleCutsTable } from "./_components/stale-cuts-table";
 import { fetchCutsWithStats } from "@/lib/cuts-stats";
@@ -40,17 +42,13 @@ type SewerRow = {
 export default async function AppHomePage() {
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
-  // Получаем org_id для фильтрации
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
+  // org_id из профиля (кэшируется на время рендера)
+  const orgId = await getSessionOrgId();
 
-  if (!profile?.org_id) {
+  if (!orgId) {
     return (
       <main className="p-6">
         <div className="text-red-600">
@@ -59,35 +57,46 @@ export default async function AppHomePage() {
       </main>
     );
   }
-
-  const orgId = profile.org_id as string;
   const now = new Date();
   const today = isoDate(now);
   const monthStart = `${today.slice(0, 7)}-01`;
   const yearStart = `${today.slice(0, 4)}-01-01`;
   const last14Start = daysAgoISO(13);
 
-  // 1) Крои со статусами (агрегаты пересчитываются по таблицам-источникам)
-  const [{ rows: list, error: cutsErrMsg }, payrollMonth, payrollYear, cpSummary, packMonth, pack14] =
-    await Promise.all([
-      fetchCutsWithStats(supabase, { orgId, q: null, productId: null }),
-      supabase.rpc("payroll_summary", { p_from: monthStart, p_to: today }),
-      supabase.rpc("payroll_summary", { p_from: yearStart, p_to: today }),
-      supabase.rpc("counterparty_summary", { p_counterparty_id: null }),
-      supabase
-        .from("packaging_events")
-        .select("packed_qty, defect_qty, bundle_id")
-        .eq("org_id", orgId)
-        .gte("packaged_at", `${monthStart}T00:00:00.000Z`)
-        .lt("packaged_at", `${today}T23:59:59.999Z`)
-        .limit(5000),
-      supabase
-        .from("packaging_events")
-        .select("packed_qty, packaged_at")
-        .eq("org_id", orgId)
-        .gte("packaged_at", `${last14Start}T00:00:00.000Z`)
-        .limit(5000),
-    ]);
+  // 1) Все независимые запросы дашборда — параллельно (включая «упаковано сегодня»)
+  const [
+    { rows: list, error: cutsErrMsg },
+    payrollMonth,
+    payrollYear,
+    cpSummary,
+    packMonth,
+    pack14,
+    { data: packRowsToday },
+  ] = await Promise.all([
+    fetchCutsWithStats(supabase, { orgId, q: null, productId: null }),
+    supabase.rpc("payroll_summary", { p_from: monthStart, p_to: today }),
+    supabase.rpc("payroll_summary", { p_from: yearStart, p_to: today }),
+    supabase.rpc("counterparty_summary", { p_counterparty_id: null }),
+    supabase
+      .from("packaging_events")
+      .select("packed_qty, defect_qty, bundle_id")
+      .eq("org_id", orgId)
+      .gte("packaged_at", `${monthStart}T00:00:00.000Z`)
+      .lt("packaged_at", `${today}T23:59:59.999Z`)
+      .limit(5000),
+    supabase
+      .from("packaging_events")
+      .select("packed_qty, packaged_at")
+      .eq("org_id", orgId)
+      .gte("packaged_at", `${last14Start}T00:00:00.000Z`)
+      .limit(5000),
+    supabase
+      .from("packaging_events")
+      .select("packed_qty, defect_qty")
+      .eq("org_id", orgId)
+      .gte("packaged_at", `${today}T00:00:00.000Z`)
+      .lt("packaged_at", `${today}T23:59:59.999Z`),
+  ]);
 
   const list2 = list || [];
 
@@ -116,13 +125,6 @@ export default async function AppHomePage() {
   const monthCutQty = monthCuts.reduce((s, c) => s + c.total_qty, 0);
 
   // --- Упаковано за сегодня / за месяц ---
-  const { data: packRowsToday } = await supabase
-    .from("packaging_events")
-    .select("packed_qty, defect_qty")
-    .eq("org_id", orgId)
-    .gte("packaged_at", `${today}T00:00:00.000Z`)
-    .lt("packaged_at", `${today}T23:59:59.999Z`);
-
   const packedToday = (packRowsToday ?? []).reduce((s: number, r: any) => s + Number(r.packed_qty ?? 0), 0);
   const defectToday = (packRowsToday ?? []).reduce((s: number, r: any) => s + Number(r.defect_qty ?? 0), 0);
 
@@ -161,16 +163,18 @@ export default async function AppHomePage() {
   // --- Топ моделей за месяц (по упаковке) ---
   const bundleIdsMonth = [...new Set(monthPack.map((r) => r.bundle_id).filter(Boolean))] as string[];
   const bundleInfo = new Map<string, { name: string }>();
-  // Названия пачек (модель/цвет) для топ-моделей — чанками по 80
-  for (let i = 0; i < bundleIdsMonth.length; i += 80) {
-    const part = bundleIdsMonth.slice(i, i + 80);
+  // Названия пачек (модель/цвет) для топ-моделей — чанками по 200, параллельно
+  const bundleChunks = await mapLimit(chunk(bundleIdsMonth, 200), 4, async (part) => {
     const { data: bs } = await supabase
       .from("cut_bundles")
       .select("id, cut_name")
       .eq("org_id", orgId)
       .in("id", part);
-    for (const b of (bs ?? []) as any[]) {
-      bundleInfo.set(String(b.id), { name: (b.cut_name as string) ?? "—" });
+    return (bs ?? []) as { id: string; cut_name: string | null }[];
+  });
+  for (const bs of bundleChunks) {
+    for (const b of bs) {
+      bundleInfo.set(String(b.id), { name: b.cut_name ?? "—" });
     }
   }
   const packedByBundle = new Map<string, number>();

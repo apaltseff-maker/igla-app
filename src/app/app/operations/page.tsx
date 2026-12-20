@@ -1,23 +1,28 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getOrgId, loadProductOperations } from "@/lib/brigades-server";
+import { getAuthUser } from "@/lib/auth";
 import OperationsClient from "./ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function OperationsPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
   const orgId = await getOrgId(supabase);
   if (!orgId) redirect("/app");
 
-  const { data: productsRaw } = await supabase
-    .from("products")
-    .select("id, display, base_rate, active")
-    .eq("org_id", orgId)
-    .order("display", { ascending: true });
+  // Модели и операции по моделям — параллельно (операции не зависят от списка моделей)
+  const [{ data: productsRaw }, opsRes] = await Promise.all([
+    supabase
+      .from("products")
+      .select("id, display, base_rate, active")
+      .eq("org_id", orgId)
+      .order("display", { ascending: true }),
+    loadProductOperations(supabase, orgId),
+  ]);
 
   const products = ((productsRaw ?? []) as any[])
     .map((p) => ({
@@ -27,12 +32,6 @@ export default async function OperationsPage() {
       active: p.active !== false,
     }))
     .filter((p) => p.display.trim() !== "");
-
-  const opsRes = await loadProductOperations(
-    supabase,
-    orgId,
-    products.map((p) => p.id)
-  );
 
   const initialOps: Record<string, { name: string; rate: number }[]> = {};
   for (const [pid, ops] of opsRes.map.entries()) {

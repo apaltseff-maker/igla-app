@@ -1,14 +1,15 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getOrgId, loadBrigadeAssignments, loadBrigades } from "@/lib/brigades-server";
+import { getAuthUser } from "@/lib/auth";
 import BrigadesClient from "./ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function BrigadesPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
   const orgId = await getOrgId(supabase);
   if (!orgId) redirect("/app");

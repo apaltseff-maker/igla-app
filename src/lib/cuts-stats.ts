@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { chunk, mapLimit } from "@/lib/async";
 
 export type CutStatsRow = {
   id: string;
@@ -18,11 +19,8 @@ export type CutStatsRow = {
 
 type RpcRow = Partial<CutStatsRow> & { id: string };
 
-function chunk<T>(arr: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
-}
+/** Параллельность запросов к БД (PostgREST хорошо держит несколько одновременных чанков). */
+const CONCURRENCY = 4;
 
 /**
  * Список кроёв со статистикой.
@@ -35,6 +33,8 @@ function chunk<T>(arr: T[], size: number): T[][] {
  *   packed_qty   = SUM(packaging_events.packed_qty) по пачкам кроя
  * Фильтр по модели (p_product_id), поиск и статус считаются на стороне кода, чтобы
  * не зависеть от того, применена ли миграция с новым параметром p_product_id.
+ *
+ * Чанковые запросы (шаг 1 и шаг 2) выполняются параллельно с ограничением CONCURRENCY.
  */
 export async function fetchCutsWithStats(
   supabase: SupabaseClient,
@@ -42,10 +42,36 @@ export async function fetchCutsWithStats(
 ): Promise<{ rows: CutStatsRow[]; error: string | null }> {
   const { orgId, q, productId } = opts;
 
-  const { data: rpcRaw, error: rpcErr } = await supabase.rpc("cuts_list_with_stats", {
-    p_cutter_employee_id: null,
-    p_q: q || null,
-  });
+  // Последняя версия RPC (20250224) принимает p_product_id и уже фильтрует по модели в SQL;
+  // если функция ещё старая (без третьего параметра) — откатываемся на вызов из двух аргументов.
+  let rpcRaw: unknown = null;
+  let rpcErr: { message: string; code?: string } | null = null;
+  if (productId) {
+    const full = await supabase.rpc("cuts_list_with_stats", {
+      p_cutter_employee_id: null,
+      p_q: q || null,
+      p_product_id: productId,
+    });
+    if (!full.error) {
+      rpcRaw = full.data;
+    } else if (full.error.code === "PGRST202" || /p_product_id/i.test(full.error.message)) {
+      const legacy = await supabase.rpc("cuts_list_with_stats", {
+        p_cutter_employee_id: null,
+        p_q: q || null,
+      });
+      rpcRaw = legacy.data;
+      rpcErr = legacy.error;
+    } else {
+      rpcErr = full.error;
+    }
+  } else {
+    const res = await supabase.rpc("cuts_list_with_stats", {
+      p_cutter_employee_id: null,
+      p_q: q || null,
+    });
+    rpcRaw = res.data;
+    rpcErr = res.error;
+  }
 
   if (rpcErr) {
     return { rows: [], error: rpcErr.message };
@@ -76,45 +102,64 @@ export async function fetchCutsWithStats(
   const bundleIdsByCut: Record<string, string[]> = {};
   const allBundleIds: string[] = [];
 
-  // 1) Все пачки по этим кроям (пересчёт total_qty и фильтр по модели)
-  for (const idsPart of chunk(cutIds, 60)) {
-    const { data: bundles, error: bErr } = await supabase
+  // 1) Все пачки по этим кроям (пересчёт total_qty и фильтр по модели) — чанками параллельно
+  const bundleChunks = await mapLimit(chunk(cutIds, 60), CONCURRENCY, async (idsPart) => {
+    const { data, error } = await supabase
       .from("cut_bundles")
       .select("id, cut_id, qty_total, product_id")
       .eq("org_id", orgId)
       .in("cut_id", idsPart);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as { id: string; cut_id: string; qty_total: number | null; product_id: string | null }[];
+  }).catch((e: Error) => e);
 
-    if (bErr) return { rows: [], error: bErr.message };
+  if (bundleChunks instanceof Error) return { rows: [], error: bundleChunks.message };
 
-    for (const b of bundles ?? []) {
-      const cid = b.cut_id as string;
-      const bid = b.id as string;
+  for (const bundles of bundleChunks) {
+    for (const b of bundles) {
+      const cid = b.cut_id;
+      const bid = b.id;
       totalByCut[cid] = (totalByCut[cid] ?? 0) + Number(b.qty_total ?? 0);
       bundlesByCut[cid] = (bundlesByCut[cid] ?? 0) + 1;
       (bundleIdsByCut[cid] ??= []).push(bid);
       allBundleIds.push(bid);
       if (b.product_id) {
-        (productIdsByCut[cid] ??= new Set()).add(b.product_id as string);
+        (productIdsByCut[cid] ??= new Set()).add(b.product_id);
       }
     }
   }
 
-  // 2) Выдачи и упаковка по этим пачкам (чанками, чтобы не упереться в длину URL PostgREST)
+  // 2) Выдачи и упаковка по этим пачкам (чанками, параллельно; с фильтром по org_id)
   const assignedByBundle: Record<string, number> = {};
   const packedByBundle: Record<string, number> = {};
-  for (const bundleIdsPart of chunk(allBundleIds, 80)) {
-    const [{ data: assigns, error: aErr }, { data: packs, error: pErr }] = await Promise.all([
-      supabase.from("sewing_assignments").select("bundle_id, qty").in("bundle_id", bundleIdsPart),
-      supabase.from("packaging_events").select("bundle_id, packed_qty").in("bundle_id", bundleIdsPart),
-    ]);
-    if (aErr) return { rows: [], error: aErr.message };
-    if (pErr) return { rows: [], error: pErr.message };
 
-    for (const a of assigns ?? []) {
+  const bundleParts = chunk(allBundleIds, 60);
+  const partResults = await mapLimit(bundleParts, CONCURRENCY, async (bundleIdsPart) => {
+    const [{ data: assigns, error: aErr }, { data: packs, error: pErr }] = await Promise.all([
+      supabase
+        .from("sewing_assignments")
+        .select("bundle_id, qty")
+        .eq("org_id", orgId)
+        .in("bundle_id", bundleIdsPart),
+      supabase
+        .from("packaging_events")
+        .select("bundle_id, packed_qty")
+        .eq("org_id", orgId)
+        .in("bundle_id", bundleIdsPart),
+    ]);
+    if (aErr) throw new Error(aErr.message);
+    if (pErr) throw new Error(pErr.message);
+    return { assigns: assigns ?? [], packs: packs ?? [] };
+  }).catch((e: Error) => e);
+
+  if (partResults instanceof Error) return { rows: [], error: partResults.message };
+
+  for (const { assigns, packs } of partResults) {
+    for (const a of assigns) {
       const bid = a.bundle_id as string;
       assignedByBundle[bid] = (assignedByBundle[bid] ?? 0) + Number(a.qty ?? 0);
     }
-    for (const p of packs ?? []) {
+    for (const p of packs) {
       const bid = p.bundle_id as string;
       packedByBundle[bid] = (packedByBundle[bid] ?? 0) + Number(p.packed_qty ?? 0);
     }

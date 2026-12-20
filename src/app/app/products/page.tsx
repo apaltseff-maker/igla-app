@@ -1,6 +1,7 @@
 import dynamic from 'next/dynamic';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getAuthUser, getSessionProfile } from '@/lib/auth';
 import { TableSkeleton } from '../_components/table-skeleton';
 import { BumpRatesButton } from './bump-rates';
 
@@ -43,16 +44,12 @@ const KINDS = [
 export default async function ProductsPage() {
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  const user = await getAuthUser();
+  if (!user) redirect('/login');
 
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('role, org_id')
-    .eq('id', userData.user.id)
-    .single();
-  
-  if (profileError || !profile || !profile.org_id) {
+  const profile = await getSessionProfile();
+
+  if (!profile || !profile.org_id) {
     return (
       <EnsureProfileBlock
         title="Модели"

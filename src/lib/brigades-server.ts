@@ -1,5 +1,7 @@
 // Серверные хелперы пооперационного пошива (бригады).
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getSessionOrgId } from "@/lib/auth";
+import { chunk, mapLimit } from "@/lib/async";
 import {
   computeOperationsShares,
   computeShares,
@@ -36,14 +38,58 @@ export function isMissingBrigadeTable(err: { code?: string; message?: string } |
 export const MIGRATION_OPS_HINT = "Примените миграцию supabase/migrations/20251221_brigade_operations.sql";
 
 export async function getOrgId(supabase: SupabaseClient): Promise<string | null> {
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) return null;
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
-  return (profile?.org_id as string | undefined) ?? null;
+  // Кэшированный на время рендера org_id (см. src/lib/auth.ts): повторные вызовы
+  // в layout/странице/API-хелперах не делают лишних запросов к Auth и profiles.
+  return getSessionOrgId();
+}
+
+/**
+ * Постраничная загрузка с параллельными страницами.
+ *
+ * Сначала запрашивается первая страница. Если она заполнена (данных может быть больше),
+ * следующие страницы докачиваются параллельно с ограничением CONCURRENCY. Это важно для
+ * больших таблиц (например, brigade_charges за всё время), но не создаёт лишних запросов,
+ * когда всё помещается в одну страницу.
+ */
+export async function fetchAllPagesParallel<T = any>(
+  make: (from: number, to: number) => PromiseLike<{ data: any; error: any }>,
+  page = 1000,
+  max = 100000,
+  concurrency = 4
+): Promise<T[]> {
+  const first = await make(0, page - 1);
+  if (first.error || !first.data || first.data.length === 0) return [];
+  const firstRows = first.data as T[];
+  if (firstRows.length < page) return firstRows;
+
+  // Сколько страниц ещё может понадобиться (с запасом 4 сверх известных)
+  const maxPages = Math.ceil(max / page);
+  const chunksOut: T[][] = [firstRows];
+  let from = page;
+  let pageIdx = 1;
+  while (from < max && pageIdx < maxPages) {
+    const batch: number[] = [];
+    const total = Math.min(concurrency, maxPages - pageIdx);
+    for (let k = 0; k < total; k++) batch.push(from + k * page);
+    const results = await Promise.all(batch.map((start) => make(start, start + page - 1)));
+    let done = false;
+    for (let k = 0; k < results.length; k++) {
+      const r = results[k];
+      if (r.error || !r.data || r.data.length === 0) {
+        done = true;
+        break;
+      }
+      chunksOut.push(r.data as T[]);
+      pageIdx++;
+      if (r.data.length < page) {
+        done = true;
+        break;
+      }
+    }
+    if (done) break;
+    from += total * page;
+  }
+  return ([] as T[]).concat(...chunksOut);
 }
 
 /** Постраничная загрузка (PostgREST режет ответ по max-rows). */
@@ -90,13 +136,17 @@ export async function loadBundlesForBrigades(
   const map = new Map<string, BundleLite>();
   const ids = [...new Set(bundleIds.filter(Boolean))];
   const productIds = new Set<string>();
-  for (let i = 0; i < ids.length; i += 200) {
+  // Пачки — чанками по 200, параллельно (не более 4 одновременно)
+  const bundleChunks = await mapLimit(chunk(ids, 200), 4, async (part) => {
     const { data } = await supabase
       .from("cut_bundles")
       .select("id, bundle_no, cut_id, cut_name, color, size, qty_total, product_id, rate_final")
       .eq("org_id", orgId)
-      .in("id", ids.slice(i, i + 200));
-    for (const b of (data ?? []) as any[]) {
+      .in("id", part);
+    return (data ?? []) as any[];
+  });
+  for (const rows of bundleChunks) {
+    for (const b of rows) {
       map.set(String(b.id), {
         id: String(b.id),
         bundle_no: String(b.bundle_no ?? ""),
@@ -112,15 +162,19 @@ export async function loadBundlesForBrigades(
     }
   }
   const pids = [...productIds];
-  for (let i = 0; i < pids.length; i += 200) {
+  const productChunks = await mapLimit(chunk(pids, 200), 4, async (part) => {
     const { data } = await supabase
       .from("products")
       .select("id, display, base_rate")
       .eq("org_id", orgId)
-      .in("id", pids.slice(i, i + 200));
-    for (const p of (data ?? []) as any[]) {
+      .in("id", part);
+    return (data ?? []) as any[];
+  });
+  for (const rows of productChunks) {
+    for (const p of rows) {
+      const pid = String(p.id);
       for (const b of map.values()) {
-        if (b.product_id === String(p.id)) {
+        if (b.product_id === pid) {
           b.product_display = p.display ?? null;
           b.base_rate = p.base_rate != null ? Number(p.base_rate) : null;
         }
@@ -162,9 +216,36 @@ export type ProductOperationRow = { name: string; rate: number; sort_order: numb
 export async function loadProductOperations(
   supabase: SupabaseClient,
   orgId: string,
-  productIds: string[]
+  productIds?: string[]
 ): Promise<{ map: Map<string, ProductOperationRow[]>; error: string | null; missing: boolean }> {
   const map = new Map<string, ProductOperationRow[]>();
+
+  // Если список моделей не передан — грузим все операции организации (постранично)
+  if (!productIds) {
+    let firstError: any = null;
+    const all = await fetchAllPagesParallel<any>(async (from, to) => {
+      const res = await supabase
+        .from("product_operations")
+        .select("product_id, name, rate, sort_order")
+        .eq("org_id", orgId)
+        .order("product_id", { ascending: true })
+        .order("sort_order", { ascending: true })
+        .range(from, to);
+      if (res.error && !firstError) firstError = res.error;
+      return res;
+    });
+    if (firstError) {
+      return { map, error: firstError.message, missing: isMissingBrigadeTable(firstError) };
+    }
+    for (const r of all) {
+      const k = String(r.product_id);
+      const list = map.get(k) ?? [];
+      list.push({ name: String(r.name ?? ""), rate: Number(r.rate ?? 0), sort_order: Number(r.sort_order ?? 0) });
+      map.set(k, list);
+    }
+    return { map, error: null, missing: false };
+  }
+
   const ids = [...new Set(productIds.filter(Boolean))];
   if (ids.length === 0) return { map, error: null, missing: false };
   for (let i = 0; i < ids.length; i += 200) {
@@ -237,7 +318,7 @@ type MemberRow = {
 
 async function loadBrigadeMembers(supabase: SupabaseClient, orgId: string): Promise<Map<string, MemberRow[]>> {
   const [mem, ops] = await Promise.all([
-    fetchAllPages<any>((f, t) =>
+    fetchAllPagesParallel<any>((f, t) =>
       supabase
         .from("brigade_members")
         .select("brigade_id, employee_id, share_pct, rate, sort_order")
@@ -246,7 +327,7 @@ async function loadBrigadeMembers(supabase: SupabaseClient, orgId: string): Prom
         .order("sort_order", { ascending: true })
         .range(f, t)
     ),
-    fetchAllPages<any>((f, t) =>
+    fetchAllPagesParallel<any>((f, t) =>
       supabase
         .from("brigade_member_operations")
         .select("brigade_id, employee_id, name, rate, sort_order")
@@ -294,7 +375,7 @@ export async function loadBrigades(
 
   const [membersMap, assigns] = await Promise.all([
     loadBrigadeMembers(supabase, orgId),
-    fetchAllPages<any>((f, t) =>
+    fetchAllPagesParallel<any>((f, t) =>
       supabase
         .from("brigade_assignments")
         .select("brigade_id, status")
@@ -921,60 +1002,72 @@ export async function loadBrigadeAssignments(
   const ids = list.map((r) => String(r.id));
   if (ids.length === 0) return { assignments: [], error: null, missing: false };
 
-  // участники, операции и начисления (чанками)
+  // участники, операции и начисления (чанками по 100, параллельно — не более 4 чанков разом)
   const memAll: any[] = [];
   const chgAll: any[] = [];
   const opsAll: any[] = [];
   let opsMissing = false;
   let doneMissing = false;
-  for (let i = 0; i < ids.length; i += 100) {
-    const chunk = ids.slice(i, i + 100);
+
+  const idChunks = chunk(ids, 100);
+  const chunkResults = await mapLimit(idChunks, 4, async (part) => {
     let memRes: any = await supabase
       .from("brigade_assignment_members")
       .select("assignment_id, employee_id, share_pct, rate_per_unit, operations, done_qty")
       .eq("org_id", orgId)
-      .in("assignment_id", chunk);
+      .in("assignment_id", part);
+    let localDoneMissing = false;
     if (memRes.error && isMissingBrigadeTable(memRes.error)) {
       // миграция 20251221 ещё не применена — читаем без done_qty
-      doneMissing = true;
+      localDoneMissing = true;
       memRes = await supabase
         .from("brigade_assignment_members")
         .select("assignment_id, employee_id, share_pct, rate_per_unit, operations")
         .eq("org_id", orgId)
-        .in("assignment_id", chunk);
+        .in("assignment_id", part);
     }
     const [chgRes, opsRes] = await Promise.all([
       supabase
         .from("brigade_charges")
         .select("assignment_id, employee_id, qty, rate_per_unit, amount")
         .eq("org_id", orgId)
-        .in("assignment_id", chunk),
+        .in("assignment_id", part),
       supabase
         .from("brigade_assignment_operations")
         .select("id, assignment_id, employee_id, name, rate, done_qty, sort_order")
         .eq("org_id", orgId)
-        .in("assignment_id", chunk)
+        .in("assignment_id", part)
         .order("sort_order", { ascending: true }),
     ]);
-    memAll.push(...((memRes.data ?? []) as any[]));
-    chgAll.push(...((chgRes.data ?? []) as any[]));
-    if (opsRes.error) {
-      if (isMissingBrigadeTable(opsRes.error)) opsMissing = true;
-    } else {
-      opsAll.push(...((opsRes.data ?? []) as any[]));
-    }
+    return {
+      mem: (memRes.data ?? []) as any[],
+      chg: (chgRes.data ?? []) as any[],
+      ops: opsRes.error ? null : ((opsRes.data ?? []) as any[]),
+      opsMissing: opsRes.error ? isMissingBrigadeTable(opsRes.error) : false,
+      localDoneMissing,
+    };
+  });
+  for (const r of chunkResults) {
+    memAll.push(...r.mem);
+    chgAll.push(...r.chg);
+    if (r.ops) opsAll.push(...r.ops);
+    if (r.opsMissing) opsMissing = true;
+    if (r.localDoneMissing) doneMissing = true;
   }
   void doneMissing;
 
   const empIds = [...new Set([...memAll, ...chgAll, ...opsAll].map((x) => String(x.employee_id ?? "")).filter(Boolean))];
   const empMap = new Map<string, { code: string; full_name: string }>();
-  for (let i = 0; i < empIds.length; i += 200) {
+  const empChunks = await mapLimit(chunk(empIds, 200), 4, async (part) => {
     const { data: emps } = await supabase
       .from("employees")
       .select("id, code, full_name")
       .eq("org_id", orgId)
-      .in("id", empIds.slice(i, i + 200));
-    for (const e of (emps ?? []) as any[]) {
+      .in("id", part);
+    return (emps ?? []) as any[];
+  });
+  for (const emps of empChunks) {
+    for (const e of emps) {
       empMap.set(String(e.id), { code: String(e.code ?? ""), full_name: String(e.full_name ?? "") });
     }
   }
@@ -1127,7 +1220,7 @@ export async function fetchBrigadeChargesSummary(
   employeeId?: string
 ): Promise<{ bySewer: Map<string, { qty: number; amount: number }>; error: string | null; missing: boolean }> {
   const bySewer = new Map<string, { qty: number; amount: number }>();
-  const rows = await fetchAllPages<any>((f, t) => {
+  const rows = await fetchAllPagesParallel<any>((f, t) => {
     let q: any = supabase.from("brigade_charges").select("employee_id, qty, amount, charged_at").eq("org_id", orgId);
     if (fromIso) q = q.gte("charged_at", `${fromIso}T00:00:00`);
     if (toIso) q = q.lte("charged_at", `${toIso}T23:59:59.999`);

@@ -2,12 +2,13 @@ import dynamic from "next/dynamic";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
 import { BackButton } from "@/components/BackButton";
 import { TableSkeleton } from "../_components/table-skeleton";
 import { fetchCutsWithStats } from "@/lib/cuts-stats";
 
 const CutsTableClient = dynamic(() => import("./table-client"), {
-  loading: () => <TableSkeleton rows={8} cols={8} />,
+  loading: () => <TableSkeleton rows={8} cols={9} />,
 });
 
 export const revalidate = 30;
@@ -49,17 +50,12 @@ export default async function CutsListPage({
   const errorParam = sp.error;
 
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
-  // Получаем org_id для фильтрации
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('org_id')
-    .eq('id', userData.user.id)
-    .single();
-
-  if (!profile?.org_id) {
+  // org_id из профиля (проверка входа + профиль кэшируются на время рендера)
+  const orgId = await getSessionOrgId();
+  if (!orgId) {
     redirect('/app');
   }
 
@@ -68,7 +64,7 @@ export default async function CutsListPage({
     const { data: b, error } = await supabase
       .from("cut_bundles")
       .select("cut_id")
-      .eq("org_id", profile.org_id)
+      .eq("org_id", orgId)
       .eq("bundle_no", bundle)
       .maybeSingle();
 
@@ -79,14 +75,14 @@ export default async function CutsListPage({
 
   const [{ rows: allRaw, error: cutsErrMsg }, { data: productsData }] = await Promise.all([
     fetchCutsWithStats(supabase, {
-      orgId: profile.org_id,
+      orgId,
       q: q || null,
       productId: productId || null,
     }),
     supabase
       .from("products")
       .select("id, display")
-      .eq("org_id", profile.org_id)
+      .eq("org_id", orgId)
       .order("display", { ascending: true }),
   ]);
 

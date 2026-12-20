@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getSessionOrgId } from '@/lib/auth';
 import { BackButton } from '@/components/BackButton';
 import ClientImpl from './table-client';
 import CutHeaderClient from './cut-header-client';
@@ -20,26 +21,44 @@ export default async function CutDetailsPage({
 
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  // org_id из профиля (проверка входа + профиль кэшируются на время рендера)
+  const orgId = await getSessionOrgId();
+  if (!orgId) redirect('/login');
 
-  // Получаем org_id для проверки доступа
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('org_id')
-    .eq('id', userData.user.id)
-    .single();
-
-  if (!profile?.org_id) {
-    redirect('/app');
-  }
-
-  const { data: cut, error: cutErr } = await supabase
-    .from('cuts')
-    .select('id, cut_date, cut_name, note, cutter_employee_id, counterparty_id, org_id, counterparties(name)')
-    .eq('id', cutId)
-    .eq('org_id', profile.org_id)
-    .maybeSingle();
+  // Всё независимое грузим параллельно: крой, справочники и позиции с пачками
+  const [
+    { data: cut, error: cutErr },
+    { data: cutters },
+    { data: counterparties },
+    { data: products },
+    { data: items, error: itemsErr },
+    { data: bundlesOnly, error: bundlesOnlyErr },
+  ] = await Promise.all([
+    supabase
+      .from('cuts')
+      .select('id, cut_date, cut_name, note, cutter_employee_id, counterparty_id, org_id, counterparties(name)')
+      .eq('id', cutId)
+      .eq('org_id', orgId)
+      .maybeSingle(),
+    supabase
+      .from('employees')
+      .select('id, full_name')
+      .eq('org_id', orgId)
+      .eq('active', true)
+      .eq('role', 'cutter')
+      .order('full_name', { ascending: true }),
+    supabase.from('counterparties').select('id, name').eq('org_id', orgId).eq('active', true).order('name'),
+    supabase
+      .from('products')
+      .select('id, display')
+      .eq('org_id', orgId)
+      .eq('active', true)
+      .order('display', { ascending: true }),
+    // Позиции + пачки + агрегаты выдачи/упаковки по пачке (для нового кроя — пустой массив)
+    supabase.rpc('cut_items_with_bundle_stats', { p_cut_id: cutId }),
+    // Пачки кроя без позиции (RPC; если миграция не применена — fallback ниже)
+    supabase.rpc('cut_bundles_only_for_cut', { p_cut_id: cutId }),
+  ]);
 
   if (cutErr) {
     throw new Error(cutErr.message);
@@ -48,31 +67,7 @@ export default async function CutDetailsPage({
     redirect('/app/cuts?error=not_found');
   }
 
-  // Список закройщиков и контрагентов для шапки
-  const [{ data: cutters }, { data: counterparties }] = await Promise.all([
-    supabase
-      .from('employees')
-      .select('id, full_name')
-      .eq('org_id', profile.org_id)
-      .eq('active', true)
-      .eq('role', 'cutter')
-      .order('full_name', { ascending: true }),
-    supabase.from('counterparties').select('id, name').eq('org_id', profile.org_id).eq('active', true).order('name'),
-  ]);
-
-  const { data: products } = await supabase
-    .from('products')
-    .select('id, display')
-    .eq('org_id', profile.org_id)
-    .eq('active', true)
-    .order('display', { ascending: true });
-
-  // Позиции + пачки + агрегаты выдачи/упаковки по пачке (для нового кроя — пустой массив)
-  const { data: items, error: itemsErr } = await supabase.rpc('cut_items_with_bundle_stats', { p_cut_id: cutId });
   const itemsList = itemsErr ? [] : (items ?? []);
-
-  // Пачки кроя без позиции (RPC; если миграция не применена — fallback ниже)
-  const { data: bundlesOnly, error: bundlesOnlyErr } = await supabase.rpc('cut_bundles_only_for_cut', { p_cut_id: cutId });
   let bundlesOnlyList = bundlesOnlyErr ? [] : (bundlesOnly ?? []);
 
   // Fallback: если пачек в таблице нет, но они есть в cut_bundles (миграция не применена или только пачки без позиций)
@@ -81,7 +76,7 @@ export default async function CutDetailsPage({
       .from('cut_bundles')
       .select('id, bundle_no, cut_name, color, size, qty_total')
       .eq('cut_id', cutId)
-      .eq('org_id', profile.org_id)
+      .eq('org_id', orgId)
       .order('bundle_no', { ascending: true });
     if (rawBundles?.length) {
       bundlesOnlyList = rawBundles.map((b: any) => ({

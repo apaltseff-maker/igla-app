@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getAuthUser } from '@/lib/auth';
 import { BackButton } from '@/components/BackButton';
 
 function randInt(min: number, max: number) {
@@ -12,8 +13,8 @@ export default async function CutBundlesPage({ params }: { params: Promise<{ id:
 
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  const user = await getAuthUser();
+  if (!user) redirect('/login');
 
   const { data: cut, error: cutErr } = await supabase
     .from('cuts')
@@ -162,6 +163,14 @@ export default async function CutBundlesPage({ params }: { params: Promise<{ id:
 
     const { data: p } = await supabase.from('packaging_events').select('id').eq('bundle_id', bundle_id).limit(1);
     if (p && p.length > 0) throw new Error('Нельзя удалить пачку: уже была упаковка');
+
+    // Пачка, выданная бригаде (пооперационный пошив), удалению не подлежит
+    const { data: br, error: brErr } = await supabase
+      .from('brigade_assignments')
+      .select('id')
+      .eq('bundle_id', bundle_id)
+      .limit(1);
+    if (!brErr && br && br.length > 0) throw new Error('Нельзя удалить пачку: уже была выдача бригаде');
 
     // удаляем bundle_items сначала
     const { error: biDelErr } = await supabase.from('bundle_items').delete().eq('bundle_id', bundle_id);

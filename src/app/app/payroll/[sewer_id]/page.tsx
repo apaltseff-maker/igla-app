@@ -5,6 +5,8 @@ import { PayrollPdfButton } from "./pdf-button";
 import { formatRUDate } from "@/lib/format";
 import { loadBrigadeAssignments } from "@/lib/brigades-server";
 import type { AssignmentView } from "@/lib/brigades";
+import { getAuthUser, getSessionOrgId } from "@/lib/auth";
+import { chunk, mapLimit } from "@/lib/async";
 
 export const dynamic = "force-dynamic";
 
@@ -88,25 +90,25 @@ async function fetchBrigadeCharges(supabase: any, orgId: string, sewerId: string
 async function fetchBundles(supabase: any, orgId: string, ids: string[]) {
   const unique = [...new Set(ids.filter(Boolean))];
   const map = new Map<string, BundleInfo>();
-  for (let i = 0; i < unique.length; i += 200) {
-    const chunk = unique.slice(i, i + 200);
+  const parts = await mapLimit(chunk(unique, 200), 4, async (idsPart) => {
     const { data } = await supabase
       .from("cut_bundles")
       .select("id, bundle_no, cut_id, cut_name, color, size, product_id, rate_final")
       .eq("org_id", orgId)
-      .in("id", chunk);
-    for (const b of (data ?? []) as any[]) {
-      map.set(String(b.id), {
-        id: String(b.id),
-        bundle_no: b.bundle_no ?? null,
-        cut_id: b.cut_id ?? null,
-        cut_name: b.cut_name ?? null,
-        color: b.color ?? null,
-        size: b.size ?? null,
-        product_id: b.product_id ?? null,
-        rate_final: b.rate_final != null ? Number(b.rate_final) : null,
-      });
-    }
+      .in("id", idsPart);
+    return (data ?? []) as any[];
+  });
+  for (const b of parts.flat()) {
+    map.set(String(b.id), {
+      id: String(b.id),
+      bundle_no: b.bundle_no ?? null,
+      cut_id: b.cut_id ?? null,
+      cut_name: b.cut_name ?? null,
+      color: b.color ?? null,
+      size: b.size ?? null,
+      product_id: b.product_id ?? null,
+      rate_final: b.rate_final != null ? Number(b.rate_final) : null,
+    });
   }
   return map;
 }
@@ -139,16 +141,11 @@ export default async function PayrollDetailsPage({
   const yearStart = `${now.getFullYear()}-01-01`;
 
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("org_id")
-    .eq("id", userData.user.id)
-    .single();
-  if (!profile?.org_id) redirect("/app");
-  const orgId = profile.org_id as string;
+  const orgId = await getSessionOrgId();
+  if (!orgId) redirect("/app");
 
   // швея
   const { data: sewer, error: sewerErr } = await supabase
@@ -196,13 +193,14 @@ export default async function PayrollDetailsPage({
     ...events.map((e) => String(e.bundle_id ?? "")),
     ...assignments.map((a) => String(a.bundle_id ?? "")),
   ];
-  const bundleMap = await fetchBundles(supabase, orgId, bundleIds);
-
-  // модели (базовая расценка + название)
-  const { data: productsRaw } = await supabase
-    .from("products")
-    .select("id, display, base_rate")
-    .eq("org_id", orgId);
+  // пачки и модели (базовая расценка + название) — параллельно
+  const [bundleMap, { data: productsRaw }] = await Promise.all([
+    fetchBundles(supabase, orgId, bundleIds),
+    supabase
+      .from("products")
+      .select("id, display, base_rate")
+      .eq("org_id", orgId),
+  ]);
   const productMap = new Map<string, { display: string; base_rate: number | null }>();
   for (const p of (productsRaw ?? []) as any[]) {
     productMap.set(String(p.id), {

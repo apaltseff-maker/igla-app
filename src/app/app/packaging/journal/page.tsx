@@ -1,41 +1,37 @@
 import { createClient } from "@/lib/supabase/server";
+import { getSessionOrgId } from "@/lib/auth";
 import PackagingJournalClient from "./ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function PackagingJournalPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
+  const orgId = await getSessionOrgId();
 
   let products: { id: string; display: string }[] = [];
   let sewers: { id: string; code: string; full_name: string }[] = [];
-  if (userData.user) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("org_id")
-      .eq("id", userData.user.id)
-      .single();
-
-    if (profile?.org_id) {
-      const { data } = await supabase
+  if (orgId) {
+    const [{ data }, { data: sewersData }] = await Promise.all([
+      supabase
         .from("products")
         .select("id, display")
-        .eq("org_id", profile.org_id)
-        .order("display", { ascending: true });
-      products = (data ?? [])
-        .map((p: { id: string; display: string | null }) => ({
-          id: String(p.id),
-          display: String(p.display ?? ""),
-        }))
-        .filter((p) => p.display.trim() !== "");
-
-      const { data: sewersData } = await supabase
+        .eq("org_id", orgId)
+        .order("display", { ascending: true }),
+      supabase
         .from("employees")
         .select("id, code, full_name")
-        .eq("org_id", profile.org_id)
+        .eq("org_id", orgId)
         .eq("role", "sewer")
-        .order("code", { ascending: true });
-      sewers = (sewersData ?? [])
+        .order("code", { ascending: true }),
+    ]);
+    products = (data ?? [])
+      .map((p: { id: string; display: string | null }) => ({
+        id: String(p.id),
+        display: String(p.display ?? ""),
+      }))
+      .filter((p) => p.display.trim() !== "");
+
+    sewers = (sewersData ?? [])
         .map((s: { id: string; code: string | null; full_name: string | null }) => ({
           id: String(s.id),
           code: String(s.code ?? ""),
@@ -45,7 +41,6 @@ export default async function PackagingJournalPage() {
           a.code.localeCompare(b.code, "ru", { numeric: true }) ||
           a.full_name.localeCompare(b.full_name, "ru")
         );
-    }
   }
 
   return (

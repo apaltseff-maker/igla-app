@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser } from "@/lib/auth";
 import { BackButton } from "@/components/BackButton";
 
 export default async function BundlePage({
@@ -11,43 +12,46 @@ export default async function BundlePage({
   const { id: bundleId } = await params;
 
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
-  // 1) Данные пачки + (на всякий) product_display из products
-  const { data: bundle, error: bundleErr } = await supabase
-    .from("cut_bundles")
-    .select(
-      `
+  // 1) Данные пачки + (на всякий) product_display из products; агрегаты по пачке — параллельно
+  const [
+    { data: bundle, error: bundleErr },
+    { data: asgRows },
+    { data: pkgRows },
+  ] = await Promise.all([
+    supabase
+      .from("cut_bundles")
+      .select(
+        `
       id, bundle_no, cut_id, cut_date, cut_name, color, size, qty_total, product_id, created_at,
       products ( display )
     `
-    )
-    .eq("id", bundleId)
-    .single();
+      )
+      .eq("id", bundleId)
+      .single(),
+    supabase
+      .from("sewing_assignments")
+      .select("sewer_employee_id, qty")
+      .eq("bundle_id", bundleId),
+    supabase
+      .from("packaging_events")
+      .select("sewer_employee_id, packed_qty, defect_qty")
+      .eq("bundle_id", bundleId),
+  ]);
 
-  if (bundleErr) {
+  if (bundleErr || !bundle) {
     return (
       <main className="p-6 space-y-4">
         <div className="flex items-center gap-3">
           <BackButton />
           <h1 className="text-xl font-semibold">Пачка</h1>
         </div>
-        <div className="text-sm text-red-600">{bundleErr.message}</div>
+        <div className="text-sm text-red-600">{bundleErr?.message ?? "Пачка не найдена"}</div>
       </main>
     );
   }
-
-  // 2) Агрегаты по пачке
-  const { data: asgRows } = await supabase
-    .from("sewing_assignments")
-    .select("sewer_employee_id, qty")
-    .eq("bundle_id", bundleId);
-
-  const { data: pkgRows } = await supabase
-    .from("packaging_events")
-    .select("sewer_employee_id, packed_qty, defect_qty")
-    .eq("bundle_id", bundleId);
 
   // 3) Группировка по швеям
   const map = new Map<

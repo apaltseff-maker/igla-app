@@ -1,24 +1,14 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { getSessionOrgId } from "@/lib/auth";
 import WipReportClient from "./ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function WipReportPage() {
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
-
-  // Получаем org_id для фильтрации
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('org_id')
-    .eq('id', userData.user.id)
-    .single();
-
-  if (!profile?.org_id) {
-    redirect('/app');
-  }
+  const orgId = await getSessionOrgId();
+  if (!orgId) redirect("/login");
 
   const [{ data: notAssigned, error: e1 }, { data: wip, error: e2 }] = await Promise.all([
     supabase.rpc("bundles_not_assigned"),

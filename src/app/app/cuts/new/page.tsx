@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getAuthUser, getSessionProfile } from '@/lib/auth';
 import { BackButton } from '@/components/BackButton';
 import { EnsureProfileBlock } from '../../_components/ensure-profile-block';
 import { CreateCutSubmit } from './create-cut-submit';
@@ -8,15 +9,10 @@ import { CounterpartySelectWithAdd } from './counterparty-select';
 export default async function CutCreatePage() {
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  const user = await getAuthUser();
+  if (!user) redirect('/login');
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role, org_id')
-    .eq('id', userData.user.id)
-    .single();
-
+  const profile = await getSessionProfile();
   if (!profile || !profile.org_id) {
     return (
       <EnsureProfileBlock

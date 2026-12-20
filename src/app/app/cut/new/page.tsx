@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getAuthUser, getSessionProfile } from '@/lib/auth';
 
 function randInt(min: number, max: number) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -8,33 +9,30 @@ function randInt(min: number, max: number) {
 export default async function CutNewPage() {
   const supabase = await createClient();
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect('/login');
+  const user = await getAuthUser();
+  if (!user) redirect('/login');
 
   // role check (admin or cutter can create)
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role, org_id')
-    .eq('id', userData.user.id)
-    .single();
-  
+  const profile = await getSessionProfile();
+
   if (!profile || !profile.role || !['admin', 'cutter'].includes(profile.role)) redirect('/app');
   if (!profile.org_id) redirect('/app');
 
-  const { data: products } = await supabase
-    .from('products')
-    .select('id, display')
-    .eq('org_id', profile.org_id)
-    .eq('active', true)
-    .order('display', { ascending: true });
-
-  const { data: cutters } = await supabase
-    .from('employees')
-    .select('id, code, full_name')
-    .eq('org_id', profile.org_id)
-    .eq('active', true)
-    .eq('role', 'cutter')
-    .order('code', { ascending: true });
+  const [{ data: products }, { data: cutters }] = await Promise.all([
+    supabase
+      .from('products')
+      .select('id, display')
+      .eq('org_id', profile.org_id)
+      .eq('active', true)
+      .order('display', { ascending: true }),
+    supabase
+      .from('employees')
+      .select('id, code, full_name')
+      .eq('org_id', profile.org_id)
+      .eq('active', true)
+      .eq('role', 'cutter')
+      .order('code', { ascending: true }),
+  ]);
 
   async function createBundle(formData: FormData) {
     'use server';

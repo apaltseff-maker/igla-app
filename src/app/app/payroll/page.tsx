@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthUser } from "@/lib/auth";
 import { formatRUDate } from "@/lib/format";
 import { fetchBrigadeChargesSummary, getOrgId } from "@/lib/brigades-server";
 
@@ -32,15 +33,16 @@ export default async function PayrollPage({
   const to = sp.to ?? toISODate(defaultTo);
 
   const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) redirect("/login");
+  const user = await getAuthUser();
+  if (!user) redirect("/login");
 
-  const [orgId, { data, error }] = await Promise.all([
-    getOrgId(supabase),
+  // ЗП за период и org_id (профиль) — параллельно; бригадные начисления — следом, зная org_id
+  const [{ data, error }, orgId] = await Promise.all([
     supabase.rpc("payroll_summary", {
       p_from: from,
       p_to: to,
     }),
+    getOrgId(supabase),
   ]);
 
   const brig = orgId
