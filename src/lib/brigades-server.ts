@@ -207,11 +207,44 @@ export async function getBundleAvailability(
 
 // ======================= Справочник операций по моделям =======================
 
-export type ProductOperationRow = { name: string; rate: number; sort_order: number };
+export type ProductOperationRow = {
+  name: string;
+  rate: number;
+  sort_order: number;
+  /** Замер времени на операцию, минуты (NULL — не задан). */
+  minutes: number | null;
+  /** true — расценка задана вручную и не пересчитывается по минутам × ЗП швеи в час. */
+  rate_manual: boolean;
+};
+
+export const MIGRATION_MINUTES_HINT = "Примените миграцию supabase/migrations/20251223_operation_minutes_wage.sql";
+
+const FULL_OP_COLUMNS = "product_id, name, rate, sort_order, minutes, rate_manual";
+const LEGACY_OP_COLUMNS = "product_id, name, rate, sort_order";
+
+function isMinutesColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = err.code ?? "";
+  const msg = String(err.message ?? "");
+  return (code === "42703" || code === "PGRST204") && /minutes|rate_manual/i.test(msg);
+}
+
+function mapOpRow(r: any, legacy: boolean): ProductOperationRow {
+  const minutesRaw = r.minutes;
+  return {
+    name: String(r.name ?? ""),
+    rate: Number(r.rate ?? 0),
+    sort_order: Number(r.sort_order ?? 0),
+    minutes: minutesRaw !== null && minutesRaw !== undefined && Number(minutesRaw) >= 0 ? Number(minutesRaw) : null,
+    // старые строки (до миграции 20251223) считаем заданными вручную, чтобы не менять расценки
+    rate_manual: legacy ? true : r.rate_manual === true,
+  };
+}
 
 /**
  * Операции моделей (product_operations).
  * Если таблица ещё не создана (миграция 20251221 не применена) — возвращает missing=true и пустую карту.
+ * Если не применена 20251223 (нет колонок minutes/rate_manual) — читает без них (minutes=null, rate_manual=true).
  */
 export async function loadProductOperations(
   supabase: SupabaseClient,
@@ -222,11 +255,12 @@ export async function loadProductOperations(
 
   // Если список моделей не передан — грузим все операции организации (постранично)
   if (!productIds) {
+    let legacy = false;
     let firstError: any = null;
-    const all = await fetchAllPagesParallel<any>(async (from, to) => {
+    let all = await fetchAllPagesParallel<any>(async (from, to) => {
       const res = await supabase
         .from("product_operations")
-        .select("product_id, name, rate, sort_order")
+        .select(FULL_OP_COLUMNS)
         .eq("org_id", orgId)
         .order("product_id", { ascending: true })
         .order("sort_order", { ascending: true })
@@ -234,13 +268,29 @@ export async function loadProductOperations(
       if (res.error && !firstError) firstError = res.error;
       return res;
     });
+    if (firstError && isMinutesColumnError(firstError)) {
+      // миграция 20251223 ещё не применена — читаем без минут
+      legacy = true;
+      firstError = null;
+      all = await fetchAllPagesParallel<any>(async (from, to) => {
+        const res = await supabase
+          .from("product_operations")
+          .select(LEGACY_OP_COLUMNS)
+          .eq("org_id", orgId)
+          .order("product_id", { ascending: true })
+          .order("sort_order", { ascending: true })
+          .range(from, to);
+        if (res.error && !firstError) firstError = res.error;
+        return res;
+      });
+    }
     if (firstError) {
       return { map, error: firstError.message, missing: isMissingBrigadeTable(firstError) };
     }
     for (const r of all) {
       const k = String(r.product_id);
       const list = map.get(k) ?? [];
-      list.push({ name: String(r.name ?? ""), rate: Number(r.rate ?? 0), sort_order: Number(r.sort_order ?? 0) });
+      list.push(mapOpRow(r, legacy));
       map.set(k, list);
     }
     return { map, error: null, missing: false };
@@ -249,17 +299,29 @@ export async function loadProductOperations(
   const ids = [...new Set(productIds.filter(Boolean))];
   if (ids.length === 0) return { map, error: null, missing: false };
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await supabase
+    const part = ids.slice(i, i + 200);
+    let legacy = false;
+    let res: any = await supabase
       .from("product_operations")
-      .select("product_id, name, rate, sort_order")
+      .select(FULL_OP_COLUMNS)
       .eq("org_id", orgId)
-      .in("product_id", ids.slice(i, i + 200))
+      .in("product_id", part)
       .order("sort_order", { ascending: true });
+    if (res.error && isMinutesColumnError(res.error)) {
+      legacy = true;
+      res = await supabase
+        .from("product_operations")
+        .select(LEGACY_OP_COLUMNS)
+        .eq("org_id", orgId)
+        .in("product_id", part)
+        .order("sort_order", { ascending: true });
+    }
+    const { data, error } = res;
     if (error) return { map, error: error.message, missing: isMissingBrigadeTable(error) };
     for (const r of (data ?? []) as any[]) {
       const k = String(r.product_id);
       const list = map.get(k) ?? [];
-      list.push({ name: String(r.name ?? ""), rate: Number(r.rate ?? 0), sort_order: Number(r.sort_order ?? 0) });
+      list.push(mapOpRow(r, legacy));
       map.set(k, list);
     }
   }
@@ -271,7 +333,7 @@ export async function saveProductOperations(
   supabase: SupabaseClient,
   orgId: string,
   productId: string,
-  operations: { name: string; rate: number }[]
+  operations: { name: string; rate: number; minutes?: number | null; rate_manual?: boolean }[]
 ): Promise<{ error: string | null; missing?: boolean }> {
   const { data: product, error: pErr } = await supabase
     .from("products")
@@ -286,9 +348,14 @@ export async function saveProductOperations(
     .map((o, i) => ({
       name: String(o.name ?? "").trim(),
       rate: roundMoney(Number(o.rate) > 0 ? Number(o.rate) : 0),
+      minutes:
+        o.minutes !== null && o.minutes !== undefined && Number.isFinite(Number(o.minutes)) && Number(o.minutes) >= 0
+          ? Math.round(Number(o.minutes) * 100) / 100
+          : null,
+      rate_manual: o.rate_manual === true,
       sort_order: i,
     }))
-    .filter((o) => o.name !== "" || o.rate > 0);
+    .filter((o) => o.name !== "" || o.rate > 0 || o.minutes !== null);
   for (const o of clean) {
     if (!o.name) return { error: "У каждой операции должно быть название" };
   }
@@ -297,10 +364,78 @@ export async function saveProductOperations(
   if (delErr) return { error: delErr.message, missing: isMissingBrigadeTable(delErr) };
 
   if (clean.length > 0) {
-    const { error: insErr } = await supabase.from("product_operations").insert(
-      clean.map((o) => ({ org_id: orgId, product_id: productId, name: o.name, rate: o.rate, sort_order: o.sort_order }))
-    );
+    const fullRows = clean.map((o) => ({
+      org_id: orgId,
+      product_id: productId,
+      name: o.name,
+      rate: o.rate,
+      minutes: o.minutes,
+      rate_manual: o.rate_manual,
+      sort_order: o.sort_order,
+    }));
+    let { error: insErr } = await supabase.from("product_operations").insert(fullRows);
+    if (insErr && isMinutesColumnError(insErr)) {
+      // колонок minutes/rate_manual ещё нет (миграция 20251223 не применена)
+      const hasMinutes = clean.some((o) => o.minutes !== null);
+      if (hasMinutes) {
+        return { error: `Колонки минут ещё нет в базе. ${MIGRATION_MINUTES_HINT}`, missing: true };
+      }
+      const legacyRows = clean.map((o) => ({
+        org_id: orgId,
+        product_id: productId,
+        name: o.name,
+        rate: o.rate,
+        sort_order: o.sort_order,
+      }));
+      insErr = (await supabase.from("product_operations").insert(legacyRows)).error;
+    }
     if (insErr) return { error: insErr.message, missing: isMissingBrigadeTable(insErr) };
+  }
+  return { error: null };
+}
+
+// ======================= Настройки производства =======================
+
+export type ProductionSettings = { sewer_hourly_rate: number; available: boolean };
+
+/**
+ * Настройки производства организации (production_settings): пока только ЗП швеи в час.
+ * Если таблица ещё не создана (миграция 20251223 не применена) — available=false, ставка 0.
+ */
+export async function loadProductionSettings(
+  supabase: SupabaseClient,
+  orgId: string
+): Promise<{ settings: ProductionSettings; error: string | null }> {
+  const { data, error } = await supabase
+    .from("production_settings")
+    .select("sewer_hourly_rate")
+    .eq("org_id", orgId)
+    .maybeSingle();
+  if (error) {
+    if (isMissingBrigadeTable(error)) {
+      return { settings: { sewer_hourly_rate: 0, available: false }, error: null };
+    }
+    return { settings: { sewer_hourly_rate: 0, available: true }, error: error.message };
+  }
+  return {
+    settings: { sewer_hourly_rate: Number((data as any)?.sewer_hourly_rate ?? 0) || 0, available: true },
+    error: null,
+  };
+}
+
+/** Сохранение ЗП швеи в час. */
+export async function saveProductionHourlyRate(
+  supabase: SupabaseClient,
+  orgId: string,
+  hourlyRate: number
+): Promise<{ error: string | null; missing?: boolean }> {
+  const rate = Math.max(0, Math.round((Number(hourlyRate) || 0) * 100) / 100);
+  const { error } = await supabase
+    .from("production_settings")
+    .upsert({ org_id: orgId, sewer_hourly_rate: rate, updated_at: new Date().toISOString() }, { onConflict: "org_id" });
+  if (error) {
+    if (isMissingBrigadeTable(error)) return { error: `Таблица настроек производства не найдена. ${MIGRATION_MINUTES_HINT}`, missing: true };
+    return { error: error.message };
   }
   return { error: null };
 }

@@ -14,13 +14,14 @@ const navItems = [
   { href: "/app/brigades", label: "Пооперационный пошив", icon: "🧵" },
   { href: "/app/payroll", label: "ЗП швей", icon: "💰" },
   { href: "/app/sewers", label: "Швеи", icon: "👥" },
-  { href: "/app/analytics", label: "Аналитика", icon: "📈" },
 ];
 
 const financeItems = [
   { href: "/app/finance/to-invoice", label: "Выставить счёт", icon: "📝" },
   { href: "/app/finance/invoices", label: "Счета", icon: "📄" },
   { href: "/app/finance/counterparties", label: "Сводка по контрагентам", icon: "📊" },
+  { href: "/app/finance/analytics", label: "Аналитика", icon: "📈" },
+  { href: "/app/finance/cut-supply", label: "Достаточность кроя", icon: "🧵" },
 ];
 
 const refItems = [

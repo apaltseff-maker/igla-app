@@ -1,19 +1,31 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { getOrgId, isMissingBrigadeTable, loadProductOperations, MIGRATION_OPS_HINT, saveProductOperations } from "@/lib/brigades-server";
+import {
+  getOrgId,
+  isMissingBrigadeTable,
+  loadProductOperations,
+  MIGRATION_OPS_HINT,
+  saveProductOperations,
+} from "@/lib/brigades-server";
 
 export const dynamic = "force-dynamic";
 
 const OpSchema = z.object({
   name: z.string().trim().max(200).default(""),
   rate: z.coerce.number().min(0).max(1000000).default(0),
+  minutes: z.union([z.coerce.number().min(0).max(100000), z.null()]).optional(),
+  rate_manual: z.boolean().optional(),
 });
 
 const SaveSchema = z.object({
   product_id: z.string().uuid(),
   operations: z.array(OpSchema).max(200),
 });
+
+function opDto(o: { name: string; rate: number; minutes: number | null; rate_manual: boolean }) {
+  return { name: o.name, rate: o.rate, minutes: o.minutes, rate_manual: o.rate_manual };
+}
 
 /** GET ?product_id=... — операции модели из справочника. Без product_id — все операции (карта по моделям). */
 export async function GET(req: Request) {
@@ -33,7 +45,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ok: true,
       available: true,
-      operations: (res.map.get(productId) ?? []).map((o) => ({ name: o.name, rate: o.rate })),
+      operations: (res.map.get(productId) ?? []).map(opDto),
     });
   }
 
@@ -48,14 +60,14 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, available: false, byProduct: {}, error: `Таблица операций моделей не найдена. ${MIGRATION_OPS_HINT}` }, { status: 200 });
   }
   if (res.error) return NextResponse.json({ error: res.error }, { status: 400 });
-  const byProduct: Record<string, { name: string; rate: number }[]> = {};
+  const byProduct: Record<string, ReturnType<typeof opDto>[]> = {};
   for (const [pid, ops] of res.map.entries()) {
-    byProduct[pid] = ops.map((o) => ({ name: o.name, rate: o.rate }));
+    byProduct[pid] = ops.map(opDto);
   }
   return NextResponse.json({ ok: true, available: true, byProduct });
 }
 
-/** POST — полная замена операций модели (название + расценка). */
+/** POST — полная замена операций модели (название, расценка, минуты, признак ручной расценки). */
 export async function POST(req: Request) {
   const supabase = await createClient();
   const orgId = await getOrgId(supabase);

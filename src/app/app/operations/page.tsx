@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getOrgId, loadProductOperations } from "@/lib/brigades-server";
+import { getOrgId, loadProductOperations, loadProductionSettings } from "@/lib/brigades-server";
 import { getAuthUser } from "@/lib/auth";
 import OperationsClient from "./ui";
 
@@ -14,14 +14,15 @@ export default async function OperationsPage() {
   const orgId = await getOrgId(supabase);
   if (!orgId) redirect("/app");
 
-  // Модели и операции по моделям — параллельно (операции не зависят от списка моделей)
-  const [{ data: productsRaw }, opsRes] = await Promise.all([
+  // Модели, операции по моделям и настройки производства — параллельно
+  const [{ data: productsRaw }, opsRes, settingsRes] = await Promise.all([
     supabase
       .from("products")
       .select("id, display, base_rate, active")
       .eq("org_id", orgId)
       .order("display", { ascending: true }),
     loadProductOperations(supabase, orgId),
+    loadProductionSettings(supabase, orgId),
   ]);
 
   const products = ((productsRaw ?? []) as any[])
@@ -33,9 +34,14 @@ export default async function OperationsPage() {
     }))
     .filter((p) => p.display.trim() !== "");
 
-  const initialOps: Record<string, { name: string; rate: number }[]> = {};
+  const initialOps: Record<string, { name: string; rate: number; minutes: number | null; rate_manual: boolean }[]> = {};
   for (const [pid, ops] of opsRes.map.entries()) {
-    initialOps[pid] = ops.map((o) => ({ name: o.name, rate: o.rate }));
+    initialOps[pid] = ops.map((o) => ({
+      name: o.name,
+      rate: o.rate,
+      minutes: o.minutes ?? null,
+      rate_manual: o.rate_manual,
+    }));
   }
 
   return (
@@ -59,7 +65,13 @@ export default async function OperationsPage() {
 
       {opsRes.error ? <div className="text-sm text-danger">{opsRes.error}</div> : null}
 
-      <OperationsClient products={products} initialOps={initialOps} available={!opsRes.missing} />
+      <OperationsClient
+        products={products}
+        initialOps={initialOps}
+        available={!opsRes.missing}
+        initialHourlyRate={settingsRes.settings.sewer_hourly_rate}
+        settingsAvailable={settingsRes.settings.available}
+      />
     </main>
   );
 }
