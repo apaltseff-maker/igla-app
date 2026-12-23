@@ -74,6 +74,159 @@ export default function ClientImpl({
 
   const rows = useMemo(() => items, [items]);
 
+  // Массовое удаление: выделение строк галочками
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [skipped, setSkipped] = useState<{ key: string; label: string; error: string }[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [deletingBulk, setDeletingBulk] = useState(false);
+  const headerCheckboxRef = useRef<HTMLInputElement>(null);
+
+  type RowMeta = { key: string; itemId: string | null; bundleId: string | null; label: string };
+  const rowMetas = useMemo<RowMeta[]>(() => {
+    return (items as any[]).map((r) => {
+      const itemId = r.id || r.cut_item_id;
+      const isBundleOnly = itemId == null && r.bundle_id;
+      const key = isBundleOnly ? `bundle-${r.bundle_id}` : String(itemId);
+      const label = [r.product_display || r.product_name || "", r.color, r.size].filter(Boolean).join(", ");
+      return { key, itemId: itemId != null ? String(itemId) : null, bundleId: r.bundle_id ? String(r.bundle_id) : null, label };
+    });
+  }, [items]);
+
+  const rowsSignature = useMemo(() => rowMetas.map((m) => m.key).join("|"), [rowMetas]);
+  useEffect(() => {
+    const present = new Set(rowMetas.map((m) => m.key));
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (present.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowsSignature]);
+
+  const deletableMetas = useMemo(() => rowMetas.filter((m) => m.bundleId), [rowMetas]);
+  const selectedMetas = deletableMetas.filter((m) => selected.has(m.key));
+  const selectedCount = selectedMetas.length;
+  const allSelected = deletableMetas.length > 0 && selectedCount === deletableMetas.length;
+  const someSelected = selectedCount > 0 && !allSelected;
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) headerCheckboxRef.current.indeterminate = someSelected;
+  }, [someSelected]);
+
+  function toggleOne(key: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    setNotice(null);
+  }
+
+  function toggleAll() {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const m of deletableMetas) next.delete(m.key);
+      } else {
+        for (const m of deletableMetas) next.add(m.key);
+      }
+      return next;
+    });
+    setNotice(null);
+  }
+
+  function clearSelection() {
+    setSelected(new Set());
+    setSkipped([]);
+    setNotice(null);
+  }
+
+  async function deleteSelected() {
+    const metas = selectedMetas;
+    if (metas.length === 0 || deletingBulk) return;
+    const bundleMetas = metas.filter((m) => m.itemId == null && m.bundleId);
+    const itemMetas = metas.filter((m) => m.itemId != null);
+    const parts: string[] = [];
+    if (itemMetas.length > 0) parts.push(`позиций: ${itemMetas.length}`);
+    if (bundleMetas.length > 0) parts.push(`пачек: ${bundleMetas.length}`);
+    const ok = confirm(
+      `Удалить выбранные строки (${parts.join(", ")})?\nПозиция удаляется вместе со своей пачкой. Если по пачке уже есть выдача швее, упаковка или выдача бригаде — строка не удалится.`
+    );
+    if (!ok) return;
+
+    setDeletingBulk(true);
+    setSkipped([]);
+    setNotice(null);
+    // id строки в ответе API — ключ строки (row_key) или bundle_id
+    const metaByResultId = new Map<string, RowMeta>();
+    for (const m of metas) {
+      metaByResultId.set(m.key, m);
+      if (m.bundleId) metaByResultId.set(m.bundleId, m);
+    }
+    const skippedOut: { key: string; label: string; error: string }[] = [];
+    let deletedCount = 0;
+    let firstError: string | null = null;
+
+    try {
+      if (itemMetas.length > 0) {
+        const res = await fetch("/api/cut-items/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rows: itemMetas.map((m) => ({ id: m.itemId, row_key: m.key })) }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          firstError = body?.error || `Ошибка удаления (status ${res.status})`;
+        } else {
+          deletedCount += Number(body?.deleted_count ?? 0);
+          for (const s of Array.isArray(body?.skipped) ? body.skipped : []) {
+            const meta = metaByResultId.get(s.id);
+            skippedOut.push({ key: meta?.key ?? s.id, label: meta?.label ?? "", error: s.error || "Нельзя удалить" });
+          }
+        }
+      }
+      if (bundleMetas.length > 0) {
+        const res = await fetch("/api/cut-bundles/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bundle_ids: bundleMetas.map((m) => m.bundleId) }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          firstError = firstError || body?.error || `Ошибка удаления (status ${res.status})`;
+        } else {
+          deletedCount += Number(body?.deleted_count ?? 0);
+          for (const s of Array.isArray(body?.skipped) ? body.skipped : []) {
+            const meta = metaByResultId.get(s.id);
+            skippedOut.push({ key: meta?.key ?? s.id, label: meta?.label ?? "", error: s.error || "Нельзя удалить" });
+          }
+        }
+      }
+    } catch (e) {
+      firstError = e instanceof Error ? e.message : "Ошибка сети при удалении";
+    } finally {
+      setDeletingBulk(false);
+    }
+
+    if (firstError) {
+      alert(firstError);
+      if (deletedCount === 0) return;
+    }
+    if (skippedOut.length > 0) {
+      setSkipped(skippedOut);
+      setSelected(new Set(skippedOut.map((s) => s.key)));
+    }
+    if (deletedCount > 0) {
+      if (skippedOut.length === 0) setNotice(`Удалено строк: ${deletedCount}`);
+      location.reload();
+    }
+  }
+
   // Если пришли из журнала упаковки с номером пачки — прокрутить к её строке
   useEffect(() => {
     if (!highlightBundleNo) return;
@@ -377,10 +530,65 @@ export default function ClientImpl({
         )}
       </div>
 
+      <div className="flex items-center gap-2 flex-wrap min-h-[32px]">
+        {selectedCount > 0 ? (
+          <>
+            <span className="text-sm text-gray-600">Выбрано: {selectedCount}</span>
+            <button
+              type="button"
+              disabled={busy || deletingBulk}
+              onClick={deleteSelected}
+              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-sm font-medium disabled:opacity-50 hover:bg-red-700"
+            >
+              {deletingBulk ? "Удаление…" : `Удалить выбранные (${selectedCount})`}
+            </button>
+            <button
+              type="button"
+              disabled={deletingBulk}
+              onClick={clearSelection}
+              className="px-3 py-1.5 rounded-lg border text-sm hover:bg-gray-50 disabled:opacity-50"
+            >
+              Снять выделение
+            </button>
+          </>
+        ) : (
+          <span className="text-sm text-gray-500">Отметьте галочками строки, чтобы удалить несколько сразу</span>
+        )}
+      </div>
+
+      {notice && (
+        <div className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">{notice}</div>
+      )}
+
+      {skipped.length > 0 && (
+        <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+          <div className="font-medium mb-1">Не удалено строк: {skipped.length}</div>
+          <ul className="list-disc pl-5 space-y-0.5">
+            {skipped.map((s) => (
+              <li key={s.key}>
+                {s.label ? `${s.label} — ` : ""}{s.error}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="overflow-auto border rounded-lg">
         <table className="min-w-[1100px] w-full text-sm">
           <thead className="bg-gray-50">
             <tr>
+              <th className="p-2 w-8">
+                <input
+                  ref={headerCheckboxRef}
+                  type="checkbox"
+                  aria-label="Выбрать все строки"
+                  title="Выбрать все строки"
+                  className="h-4 w-4 cursor-pointer align-middle"
+                  checked={allSelected}
+                  disabled={deletableMetas.length === 0 || busy || deletingBulk}
+                  onChange={toggleAll}
+                />
+              </th>
               <th className="text-left p-2">Модель</th>
               <th className="text-left p-2">Цвет</th>
               <th className="text-left p-2">Размер</th>
@@ -407,14 +615,30 @@ export default function ClientImpl({
               const isHighlighted =
                 !!highlightBundleNo && String(r.bundle_no ?? '') === highlightBundleNo;
 
+              const isSelected = selected.has(rowKey);
               return (
                 <tr
                   key={rowKey}
                   id={isHighlighted ? 'bundle-highlight' : undefined}
                   className={`border-t align-top hover:bg-gray-50 ${isEditing ? 'bg-amber-50/50' : ''} ${
+                    isSelected ? 'bg-red-50/60' : ''
+                  } ${
                     isHighlighted ? 'bg-amber-100 ring-2 ring-amber-400 ring-inset' : ''
                   }`}
                 >
+                  {/* Галочка для массового удаления */}
+                  <td className="p-2 align-middle" onClick={e => e.stopPropagation()}>
+                    {r.bundle_id ? (
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer align-middle"
+                        aria-label="Выбрать строку"
+                        checked={isSelected}
+                        disabled={busy || deletingBulk}
+                        onChange={() => toggleOne(rowKey)}
+                      />
+                    ) : null}
+                  </td>
                   {/* Модель */}
                   {isEditing && editingDraft ? (
                     <td className="p-2" onClick={e => e.stopPropagation()}>
@@ -583,7 +807,7 @@ export default function ClientImpl({
 
             {rows.length === 0 && (
               <tr>
-                <td className="p-2 text-gray-500" colSpan={10}>
+                <td className="p-2 text-gray-500" colSpan={11}>
                   Пока нет позиций
                 </td>
               </tr>
@@ -593,7 +817,7 @@ export default function ClientImpl({
       </div>
 
       <p className="text-xs text-gray-500">
-        Редактировать — открыть строку для правки модели (из справочника или создать новую), цвета, размера, раскроили, брака. Готово — применить изменения. Числа можно также менять кликом. Удаление: × (с подтверждением).
+        Редактировать — открыть строку для правки модели (из справочника или создать новую), цвета, размера, раскроили, брака. Готово — применить изменения. Числа можно также менять кликом. Удаление: × (с подтверждением) или галочками — можно выделить несколько строк и удалить их сразу.
       </p>
     </section>
   );
