@@ -25,6 +25,13 @@ type Parsed = {
 };
 
 const STORAGE_KEY = "igla.analytics.costParams.v2";
+const SECTIONS_KEY = "igla.analytics.sections.v1";
+
+type SectionKey = "cost" | "alloc" | "fact";
+
+function defaultOpen(): Record<SectionKey, boolean> {
+  return { cost: false, alloc: false, fact: false };
+}
 
 function monthTitle(ym: string): string {
   const [y, m] = ym.split("-").map(Number);
@@ -251,11 +258,6 @@ export function AnalyticsClient({
     return (fixedMonth * rate) / plannedMixWage;
   };
 
-  const avgRate =
-    products.length > 0
-      ? products.reduce((s, m) => s + m.base_rate, 0) / products.length
-      : 0;
-
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q ? products.filter((m) => m.display.toLowerCase().includes(q)) : products;
@@ -302,6 +304,45 @@ export function AnalyticsClient({
       .sort((a, b) => b.rate - a.rate);
   }, [hasMix, mixRows, mixScale, fixedMonth, modelName]);
 
+  // Средняя расценка по ФАКТИЧЕСКОМУ выпуску базового месяца (ФОТ швей ÷ упаковано шт) — то же,
+  // что в строке текущего месяца «Факт по месяцам». Среднее «по активным моделям» не используем:
+  // оно не учитывает объём выпуска и расходится с фактической средней.
+  const factAvgRate = mixQty > 0 ? mixWage / mixQty : null;
+
+  // Блоки сворачиваются, по умолчанию свёрнуты; состояние хранится в браузере.
+  const [open, setOpen] = useState<Record<SectionKey, boolean>>(defaultOpen);
+
+  useEffect(() => {
+    // Разворачиваем после гидрации (из localStorage), чтобы не было расхождения с разметкой сервера
+    const id = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(SECTIONS_KEY);
+        if (!raw) return;
+        const j = JSON.parse(raw) as Partial<Record<SectionKey, boolean>>;
+        setOpen({
+          cost: j.cost === true,
+          alloc: j.alloc === true,
+          fact: j.fact === true,
+        });
+      } catch {
+        // некорректное содержимое — оставляем свёрнутым
+      }
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const toggleSection = (key: SectionKey) => {
+    setOpen((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(SECTIONS_KEY, JSON.stringify(next));
+      } catch {
+        // storage недоступен — не критично
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* Карточки-итоги */}
@@ -331,8 +372,14 @@ export function AnalyticsClient({
         </div>
         <div className="rounded-xl border border-border bg-white px-4 py-3">
           <div className="text-[12px] text-muted-foreground">Средняя расценка швей</div>
-          <div className="mt-1 text-[20px] font-semibold tabular-nums">{money(avgRate)} ₽</div>
-          <div className="text-[12px] text-muted-foreground">по активным моделям</div>
+          <div className="mt-1 text-[20px] font-semibold tabular-nums">
+            {factAvgRate != null ? `${money(factAvgRate)} ₽` : "—"}
+          </div>
+          <div className="text-[12px] text-muted-foreground">
+            {factAvgRate != null
+              ? `ФОТ ÷ выпуск за ${monthTitle(baseMonth!.month)}`
+              : "по факту выпуска за месяц"}
+          </div>
         </div>
       </div>
 
@@ -465,20 +512,38 @@ export function AnalyticsClient({
 
       {/* Таблица моделей */}
       <section className="border border-border rounded-xl bg-card shadow-soft overflow-hidden">
-        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3 flex-wrap">
-          <div>
-            <div className="font-semibold">Себестоимость пошива по моделям</div>
-            <div className="text-xs text-muted">
-              Расценка швей — из справочника «Модели»; накладные — пропорционально расценке.
-            </div>
-          </div>
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск модели…"
-            className="h-9 w-56 max-w-full rounded-lg border border-border bg-card px-3 text-sm"
-          />
+        <div className={`px-4 py-3 flex items-center justify-between gap-3 flex-wrap ${open.cost ? "border-b border-border" : ""}`}>
+          <button
+            type="button"
+            onClick={() => toggleSection("cost")}
+            aria-expanded={open.cost}
+            className="flex items-start gap-2 text-left min-w-0 flex-1 group"
+            title={open.cost ? "Свернуть" : "Развернуть"}
+          >
+            <span
+              className={`mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-md border border-border text-[11px] text-muted transition-transform group-hover:bg-bg ${open.cost ? "rotate-90" : ""}`}
+              aria-hidden
+            >
+              ▶
+            </span>
+            <span className="min-w-0">
+              <span className="block font-semibold">Себестоимость пошива по моделям</span>
+              <span className="block text-xs text-muted">
+                Расценка швей — из справочника «Модели»; накладные — пропорционально расценке.
+                {!open.cost ? ` Моделей: ${filteredModels.length}.` : null}
+              </span>
+            </span>
+          </button>
+          {open.cost ? (
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Поиск модели…"
+              className="h-9 w-56 max-w-full rounded-lg border border-border bg-card px-3 text-sm"
+            />
+          ) : null}
         </div>
+        {open.cost ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-[13px]">
             <thead className="bg-bg">
@@ -523,18 +588,37 @@ export function AnalyticsClient({
             </tbody>
           </table>
         </div>
+        ) : null}
       </section>
 
       {/* Распределение накладных по фактическому выпуску */}
       <section className="border border-border rounded-xl bg-card shadow-soft overflow-hidden">
-        <div className="px-4 py-3 border-b border-border">
-          <div className="font-semibold">Распределение накладных по выпуску</div>
-          <div className="text-xs text-muted">
-            {baseMonth
-              ? `Структура выпуска за ${monthTitle(baseMonth.month)}${p.monthlyVolume != null ? " (пересчитана на план объёма)" : ""}. Сумма накладных = ${money0(fixedMonth)} ₽ — ровно постоянные затраты.`
-              : "Нет данных упаковки за последний месяц — распределение станет доступно после выпуска."}
-          </div>
+        <div className={`px-4 py-3 ${open.alloc ? "border-b border-border" : ""}`}>
+          <button
+            type="button"
+            onClick={() => toggleSection("alloc")}
+            aria-expanded={open.alloc}
+            className="flex items-start gap-2 text-left min-w-0 w-full group"
+            title={open.alloc ? "Свернуть" : "Развернуть"}
+          >
+            <span
+              className={`mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-md border border-border text-[11px] text-muted transition-transform group-hover:bg-bg ${open.alloc ? "rotate-90" : ""}`}
+              aria-hidden
+            >
+              ▶
+            </span>
+            <span className="min-w-0">
+              <span className="block font-semibold">Распределение накладных по выпуску</span>
+              <span className="block text-xs text-muted">
+                {baseMonth
+                  ? `Структура выпуска за ${monthTitle(baseMonth.month)}${p.monthlyVolume != null ? " (пересчитана на план объёма)" : ""}. Сумма накладных = ${money0(fixedMonth)} ₽ — ровно постоянные затраты.`
+                  : "Нет данных упаковки за последний месяц — распределение станет доступно после выпуска."}
+                {!open.alloc && baseMonth ? ` Моделей: ${allocRows.length}.` : null}
+              </span>
+            </span>
+          </button>
         </div>
+        {open.alloc ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-[13px]">
             <thead className="bg-bg">
@@ -591,17 +675,35 @@ export function AnalyticsClient({
             </tbody>
           </table>
         </div>
+        ) : null}
       </section>
 
       {/* Факт по месяцам */}
       <section className="border border-border rounded-xl bg-card shadow-soft overflow-hidden">
-        <div className="px-4 py-3 border-b border-border">
-          <div className="font-semibold">Факт по месяцам</div>
-          <div className="text-xs text-muted">
-            Упаковка за последние 6 месяцев. Постоянные затраты — по текущим параметрам; ФОТ швей =
-            упаковано × ставка пачки/модели.
-          </div>
+        <div className={`px-4 py-3 ${open.fact ? "border-b border-border" : ""}`}>
+          <button
+            type="button"
+            onClick={() => toggleSection("fact")}
+            aria-expanded={open.fact}
+            className="flex items-start gap-2 text-left min-w-0 w-full group"
+            title={open.fact ? "Свернуть" : "Развернуть"}
+          >
+            <span
+              className={`mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-md border border-border text-[11px] text-muted transition-transform group-hover:bg-bg ${open.fact ? "rotate-90" : ""}`}
+              aria-hidden
+            >
+              ▶
+            </span>
+            <span className="min-w-0">
+              <span className="block font-semibold">Факт по месяцам</span>
+              <span className="block text-xs text-muted">
+                Упаковка за последние 6 месяцев. Постоянные затраты — по текущим параметрам; ФОТ швей =
+                упаковано × ставка пачки/модели. Ср. расценка = ФОТ швей ÷ упаковано шт.
+              </span>
+            </span>
+          </button>
         </div>
+        {open.fact ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[860px] text-[13px]">
             <thead className="bg-bg">
@@ -653,6 +755,7 @@ export function AnalyticsClient({
             </tbody>
           </table>
         </div>
+        ) : null}
       </section>
     </div>
   );
