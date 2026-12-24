@@ -304,10 +304,17 @@ export function AnalyticsClient({
       .sort((a, b) => b.rate - a.rate);
   }, [hasMix, mixRows, mixScale, fixedMonth, modelName]);
 
-  // Средняя расценка по ФАКТИЧЕСКОМУ выпуску базового месяца (ФОТ швей ÷ упаковано шт) — то же,
-  // что в строке текущего месяца «Факт по месяцам». Среднее «по активным моделям» не используем:
-  // оно не учитывает объём выпуска и расходится с фактической средней.
-  const factAvgRate = mixQty > 0 ? mixWage / mixQty : null;
+  // Средняя расценка швей — среднее арифметическое расценок (ФОТ ÷ шт по модели) ТОЛЬКО по моделям,
+  // которые были в выпуске базового месяца; модели вне выпуска не учитываются.
+  const monthModels = useMemo(
+    () =>
+      mixRows
+        .filter((r) => r.qty > 0 && r.id !== "—")
+        .map((r) => ({ id: r.id, rate: r.wage / r.qty })),
+    [mixRows]
+  );
+  const monthAvgRate =
+    monthModels.length > 0 ? monthModels.reduce((s, m) => s + m.rate, 0) / monthModels.length : null;
 
   // Блоки сворачиваются, по умолчанию свёрнуты; состояние хранится в браузере.
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(defaultOpen);
@@ -373,12 +380,12 @@ export function AnalyticsClient({
         <div className="rounded-xl border border-border bg-white px-4 py-3">
           <div className="text-[12px] text-muted-foreground">Средняя расценка швей</div>
           <div className="mt-1 text-[20px] font-semibold tabular-nums">
-            {factAvgRate != null ? `${money(factAvgRate)} ₽` : "—"}
+            {monthAvgRate != null ? `${money(monthAvgRate)} ₽` : "—"}
           </div>
           <div className="text-[12px] text-muted-foreground">
-            {factAvgRate != null
-              ? `ФОТ ÷ выпуск за ${monthTitle(baseMonth!.month)}`
-              : "по факту выпуска за месяц"}
+            {monthAvgRate != null
+              ? `среднее по ${monthModels.length} модел. в выпуске за ${monthTitle(baseMonth!.month)}`
+              : "модели выпуска за месяц"}
           </div>
         </div>
       </div>
