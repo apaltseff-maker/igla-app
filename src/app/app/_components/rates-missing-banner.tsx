@@ -25,8 +25,6 @@ export async function RatesMissingBanner() {
   if (models.length === 0) return null;
 
   const n = models.length;
-  const names = models.slice(0, 3).map((m) => `«${m.display}»`).join(", ");
-  const more = n > 3 ? ` и ещё ${n - 3}` : "";
 
   return (
     <div
@@ -40,10 +38,6 @@ export async function RatesMissingBanner() {
         <div className="min-w-0">
           <div className="font-semibold text-[14px]">
             Нужно внести расценки: моделей без расценок с движением — {n}
-          </div>
-          <div className="text-[13px] text-amber-900/90">
-            По этим моделям уже брали крой в работу или отшили, а расценка не заполнена: {names}
-            {more}. Пока расценки нет, ЗП и суммы считать не из чего.
           </div>
         </div>
       </div>

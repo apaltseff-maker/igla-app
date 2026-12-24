@@ -1,10 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /**
- * Модели без расценок, но с движением: по ним уже брали крой в работу (выдали швее / бригаде
- * или уже что-то упаковали / списали в брак), а base_rate не заполнена (null или 0).
- * Здесь же есть только те модели, у которых есть хотя бы одна такая пачка.
+ * Модели без расценок, но с движением за последние 2 месяца: по ним за этот срок уже брали крой
+ * в работу (выдали швее / бригаде или уже что-то упаковали / списали в брак), а base_rate
+ * не заполнена (null или 0). Более старое движение не считается — оно уже неактуально.
  */
+export const MISSING_RATES_WINDOW_DAYS = 60;
+
+/** Дата, раньше которой движение уже не считается актуальным (последние 60 дней). */
+export function missingRatesCutoff(now: Date = new Date()): string {
+  return new Date(now.getTime() - MISSING_RATES_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
 export type MissingRateModel = {
   id: string;
   display: string;
@@ -96,19 +103,29 @@ export async function getModelsWithoutRates(
       return m;
     };
 
+    // Движение старше 2 месяцев не учитываем: такие модели уже неактуальны
+    const cutoff = missingRatesCutoff();
+
     for (const part of chunk(bundleIds, 100)) {
       const [asgRes, pkgRes, brigRes] = await Promise.all([
-        supabase.from("sewing_assignments").select("bundle_id, qty, assigned_at").eq("org_id", orgId).in("bundle_id", part),
+        supabase
+          .from("sewing_assignments")
+          .select("bundle_id, qty, assigned_at")
+          .eq("org_id", orgId)
+          .in("bundle_id", part)
+          .gte("assigned_at", cutoff),
         supabase
           .from("packaging_events")
           .select("bundle_id, packed_qty, defect_qty, packaged_at")
           .eq("org_id", orgId)
-          .in("bundle_id", part),
+          .in("bundle_id", part)
+          .gte("packaged_at", cutoff),
         supabase
           .from("brigade_assignments")
           .select("bundle_id, qty, defect_qty, assigned_at, status")
           .eq("org_id", orgId)
           .in("bundle_id", part)
+          .gte("assigned_at", cutoff)
           .neq("status", "cancelled"),
       ]);
       // Таблица бригад может отсутствовать (миграция 20251220 не применена) — не считаем ошибкой

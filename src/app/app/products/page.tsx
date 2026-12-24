@@ -171,7 +171,6 @@ export default async function ProductsPage() {
               name="base_rate"
               className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] tabular-nums focus:border-accent focus:outline-none"
               inputMode="decimal"
-              placeholder="например 120"
             />
           </label>
 

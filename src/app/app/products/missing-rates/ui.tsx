@@ -81,7 +81,7 @@ export default function MissingRatesClient({ initialModels }: { initialModels: M
             <th className="px-3 py-2 text-left font-medium">Тип</th>
             <th className="px-3 py-2 text-left font-medium">Модель</th>
             <th className="px-3 py-2 text-left font-medium">Движение</th>
-            <th className="px-3 py-2 text-left font-medium">Последнее</th>
+            <th className="px-3 py-2 text-left font-medium" title="Последнее движение за последние 2 месяца">Последнее</th>
             <th className="px-3 py-2 text-right font-medium">Расценка, ₽/шт</th>
             <th className="px-3 py-2 text-left font-medium"></th>
           </tr>
@@ -107,7 +107,6 @@ export default function MissingRatesClient({ initialModels }: { initialModels: M
                   <input
                     className="h-9 w-full rounded-lg border border-border bg-background px-2 text-[13px] text-right tabular-nums focus:border-accent focus:outline-none"
                     inputMode="decimal"
-                    placeholder="например 120"
                     value={drafts[m.id] ?? ""}
                     disabled={st.saving}
                     onChange={(e) => setDrafts((p) => ({ ...p, [m.id]: e.target.value }))}
