@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { loadProductionSettings } from "@/lib/brigades-server";
 
 const Schema = z.object({
   party_no: z.string().trim().min(3), // "123454-12"
@@ -120,6 +121,23 @@ export async function POST(req: Request) {
       { error: `Нельзя упаковать больше чем в пачке. В пачке=${bundle.qty_total}, уже закрыто=${closedAll}` },
       { status: 400 }
     );
+  }
+
+  // Настройка «запрет упаковки кроя без выдачи швее»: не даём оформить упаковку/брак задним
+  // числом с авто-выдачей. Швея должна сначала получить крой в разделе «Выдача швее».
+  if (needAutoAssign > 0) {
+    const { settings } = await loadProductionSettings(supabase, org_id);
+    if (settings.forbid_packaging_without_assignment) {
+      return NextResponse.json(
+        {
+          error:
+            `Крой не выдан швее ${sewer.code}: у неё выдано ${assigned} шт, а упаковано/брак будет ${closed + addClosed} шт. ` +
+            `Сначала оформите выдачу в разделе «Выдача швее». ` +
+            `Упаковка кроя без выдачи запрещена (настройка в Настройках → Производство).`,
+        },
+        { status: 409 }
+      );
+    }
   }
 
   // если не хватает выдачи — добавляем авто-выдачу

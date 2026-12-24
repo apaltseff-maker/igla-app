@@ -174,7 +174,7 @@ export function InvoicesClient({ rows, counterparties = [] }: { rows: Row[]; cou
       <div className="flex items-end justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-semibold">Счета</h1>
-          <div className="text-[13px] text-muted-foreground">Список счетов по кроям.</div>
+          <div className="text-[13px] text-muted-foreground">Список счетов по крою.</div>
         </div>
       </div>
 
@@ -228,7 +228,7 @@ export function InvoicesClient({ rows, counterparties = [] }: { rows: Row[]; cou
           />
         </label>
         <label className="space-y-1">
-          <div className="text-[12px] text-muted-foreground">Поиск (крои/контрагент)</div>
+          <div className="text-[12px] text-muted-foreground">Поиск (крой/контрагент)</div>
           <input
             className="h-9 w-full rounded-md border border-border px-3 text-[13px]"
             value={q}
@@ -287,9 +287,9 @@ export function InvoicesClient({ rows, counterparties = [] }: { rows: Row[]; cou
                 className="px-3 py-2 font-medium w-[110px] cursor-pointer select-none hover:bg-muted/60"
                 onClick={() => toggleSort("date")}
               >
-                Дата кроёв {sortBy === "date" ? (sortDir === "asc" ? "↑" : "↓") : ""}
+                Дата кроя {sortBy === "date" ? (sortDir === "asc" ? "↑" : "↓") : ""}
               </th>
-              <th className="px-3 py-2 font-medium">Название кроёв</th>
+              <th className="px-3 py-2 font-medium">Название кроя</th>
               <th
                 className="px-3 py-2 font-medium w-[200px] cursor-pointer select-none hover:bg-muted/60"
                 onClick={() => toggleSort("counterparty")}

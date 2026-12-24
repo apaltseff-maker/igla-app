@@ -228,7 +228,7 @@ export default function FabricUsageClient({ cutId }: { cutId: string }) {
 
   function addRow() {
     if (usage.length >= 10) {
-      setErr("Максимум 10 разных тканей на крои");
+      setErr("Максимум 10 разных тканей на крой");
       return;
     }
 

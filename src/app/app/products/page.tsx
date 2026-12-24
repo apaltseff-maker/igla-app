@@ -124,59 +124,82 @@ export default async function ProductsPage() {
   }
 
   return (
-    <main className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Изделия</h1>
-        <div className="flex items-center gap-3">
+    <div className="space-y-6">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-2xl font-semibold">Изделия</h1>
+          <p className="text-sm text-muted mt-1">
+            Справочник моделей: тип, название и расценка. Название и расценку можно править прямо в таблице.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
           <ExcelUploadClient />
-          <a className="text-sm underline" href="/app">Назад</a>
         </div>
       </div>
 
-      <form action={addProduct} className="border rounded-lg p-4 grid gap-3 max-w-xl">
-        <div className="font-medium">Добавить изделие</div>
+      <details className="border border-border rounded-xl bg-card shadow-soft p-4 max-w-xl" open>
+        <summary className="cursor-pointer font-medium text-[14px]">Добавить модель</summary>
+        <form action={addProduct} className="grid gap-3 mt-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="grid gap-1">
+              <span className="text-[12px] text-muted">Тип изделия</span>
+              <select
+                name="kind"
+                className="h-9 rounded-lg border border-border bg-background px-2 text-[13px]"
+                required
+                defaultValue="футболка"
+              >
+                {KINDS.map((k) => (
+                  <option key={k} value={k}>{k}</option>
+                ))}
+              </select>
+            </label>
 
-        <label className="grid gap-1">
-          <span className="text-sm">Тип изделия</span>
-          <select name="kind" className="border rounded px-3 py-2" required defaultValue="футболка">
-            {KINDS.map((k) => (
-              <option key={k} value={k}>{k}</option>
-            ))}
-          </select>
-        </label>
+            <label className="grid gap-1">
+              <span className="text-[12px] text-muted">Название модели (например: Лекси)</span>
+              <input
+                name="display"
+                className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] focus:border-accent focus:outline-none"
+                required
+              />
+            </label>
+          </div>
 
-        <label className="grid gap-1">
-          <span className="text-sm">Название модели (например: Лекси)</span>
-          <input name="display" className="border rounded px-3 py-2" required />
-        </label>
+          <label className="grid gap-1 max-w-[240px]">
+            <span className="text-[12px] text-muted">Расценка (руб/шт)</span>
+            <input
+              name="base_rate"
+              className="h-9 rounded-lg border border-border bg-background px-2 text-[13px] tabular-nums focus:border-accent focus:outline-none"
+              inputMode="decimal"
+              placeholder="например 120"
+            />
+          </label>
 
-        <label className="grid gap-1">
-          <span className="text-sm">Расценка (руб/шт)</span>
-          <input name="base_rate" className="border rounded px-3 py-2" inputMode="decimal" placeholder="например 120" />
-        </label>
-
-        <button className="rounded bg-black text-white py-2 w-fit px-4">Добавить</button>
-      </form>
+          <button className="h-9 rounded-lg bg-primary text-primary-contrast px-4 text-[13px] font-medium hover:opacity-90 w-fit">
+            Добавить
+          </button>
+        </form>
+      </details>
 
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="font-medium">Список</div>
+          <div className="font-medium text-[14px]">Список</div>
           <BumpRatesButton
             products={(products || [])
               .filter((p: any) => p.active)
               .map((p: any) => ({ id: p.id as string, display: p.display as string, base_rate: p.base_rate as number | null }))}
           />
         </div>
-        {error && <div className="text-sm text-red-600">{error.message}</div>}
+        {error && <div className="text-sm text-danger">{error.message}</div>}
 
         <ProductsTableClient products={(products || []) as any} />
 
-        <p className="text-xs text-gray-500">
-          Кликните на "Модель" или "Расценка" для редактирования. Сохранение по Enter или при потере фокуса.
+        <p className="text-[12px] text-muted">
+          Кликните на «Модель» или «Расценка» для редактирования. Сохранение по Enter или при потере фокуса.
           <br />
-          Удаление = деактивация, чтобы не ломать историю (крои/упаковка).
+          Удаление = деактивация, чтобы не ломать историю (крой/упаковка).
         </p>
       </section>
-    </main>
+    </div>
   );
 }

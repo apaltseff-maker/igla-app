@@ -31,7 +31,7 @@ export async function POST(req: Request) {
     .select('cut_date, cutter_employee_id')
     .eq('id', cut_id)
     .single();
-  if (!cut) return NextResponse.json({ error: 'Крои не найдены' }, { status: 400 });
+  if (!cut) return NextResponse.json({ error: 'Крой не найден' }, { status: 400 });
   const cutDate = cut.cut_date ?? new Date().toISOString().slice(0, 10);
 
   // product.display для cut_name (артикул)

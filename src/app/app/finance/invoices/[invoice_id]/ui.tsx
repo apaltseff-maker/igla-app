@@ -206,7 +206,7 @@ export function InvoiceEditClient({
             Счёт · {statusLabel(invoice.status)}
           </div>
           <h1 className="text-[20px] font-semibold">
-            {invoice.cut_name ?? "Без кроёв"}{" "}
+            {invoice.cut_name ?? "Без кроя"}{" "}
             <span className="text-muted-foreground font-normal">
               ({fmtDate(invoice.cut_date)})
             </span>
@@ -271,7 +271,7 @@ export function InvoiceEditClient({
             <h2 className="text-lg font-semibold mb-2">Аннулировать счёт?</h2>
             <p className="text-sm text-muted-foreground mb-4">
               Это действие нельзя отменить. Счёт будет помечен как аннулированный, все строки будут удалены,
-              а крои вернутся в список "невыставленных".
+              а крой вернётся в список "невыставленных".
             </p>
             {invoice.paid_amount > 0 && (
               <p className="text-sm text-red-600 mb-4">

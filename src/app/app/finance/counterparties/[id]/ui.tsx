@@ -96,13 +96,13 @@ export function CounterpartyDetailClient({
         <div className="flex items-end justify-between gap-4 mb-3">
           <h2 className="text-[16px] font-semibold">Счета ({filteredInvoices.length})</h2>
           <label className="flex items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Поиск по кроям</span>
+            <span className="text-[12px] text-muted-foreground">Поиск по крою</span>
             <input
               type="text"
               className="h-8 w-48 rounded-md border border-border px-2 text-[13px]"
               value={qInv}
               onChange={(e) => setQInv(e.target.value)}
-              placeholder="Название кроёв"
+              placeholder="Название кроя"
             />
           </label>
         </div>
@@ -111,7 +111,7 @@ export function CounterpartyDetailClient({
             <thead className="bg-muted/40">
               <tr className="text-left">
                 <th className="px-3 py-2 font-medium w-[90px]">Дата</th>
-                <th className="px-3 py-2 font-medium">Крои</th>
+                <th className="px-3 py-2 font-medium">Крой</th>
                 <th className="px-3 py-2 font-medium w-[80px] text-right">План (шт)</th>
                 <th className="px-3 py-2 font-medium w-[80px] text-right">Факт (шт)</th>
                 <th className="px-3 py-2 font-medium w-[100px] text-right">Сумма</th>
@@ -171,10 +171,10 @@ export function CounterpartyDetailClient({
         </div>
       </section>
 
-      {/* Крои */}
+      {/* Крой */}
       <section>
         <div className="flex items-end justify-between gap-4 mb-3">
-          <h2 className="text-[16px] font-semibold">Крои ({filteredCuts.length})</h2>
+          <h2 className="text-[16px] font-semibold">Крой ({filteredCuts.length})</h2>
           <label className="flex items-center gap-2">
             <span className="text-[12px] text-muted-foreground">Поиск</span>
             <input
@@ -214,7 +214,7 @@ export function CounterpartyDetailClient({
               {filteredCuts.length === 0 ? (
                 <tr>
                   <td className="px-3 py-4 text-muted-foreground" colSpan={4}>
-                    Нет кроёв по контрагенту
+                    Нет кроя по контрагенту
                   </td>
                 </tr>
               ) : null}

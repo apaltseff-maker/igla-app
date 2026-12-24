@@ -30,13 +30,57 @@ export async function POST(req: Request) {
 
   const { data: item, error: fetchErr } = await supabase
     .from('cut_items')
-    .select('bundle_id')
+    .select('bundle_id, qty, waste_qty, org_id')
     .eq('id', id)
     .single();
   if (fetchErr || !item) return NextResponse.json({ error: 'item_not_found' }, { status: 404 });
 
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('org_id')
+    .eq('id', userData.user.id)
+    .single();
+  if (!profile?.org_id || (item.org_id && item.org_id !== profile.org_id)) {
+    return NextResponse.json({ error: 'forbidden' }, { status: 403 });
+  }
+
+  // Синхронизация пачки: «в пачке» = qty − waste_qty. Если меняется qty или waste_qty —
+  // проверяем, что в пачке не меньше уже закрытого (упаковано + брак + закрыто бригадами).
+  const newQty = 'qty' in safePatch ? Number(safePatch.qty) : Number(item.qty ?? 0);
+  const newWaste = 'waste_qty' in safePatch ? Number(safePatch.waste_qty) : Number(item.waste_qty ?? 0);
+  const newInBundle = Math.max(0, newQty - newWaste);
+  const qtyChanged = ('qty' in safePatch && newQty !== Number(item.qty ?? 0)) || ('waste_qty' in safePatch && newWaste !== Number(item.waste_qty ?? 0));
+  if (qtyChanged && item.bundle_id) {
+    const [pkgRes, brigRes] = await Promise.all([
+      supabase.from('packaging_events').select('packed_qty, defect_qty').eq('bundle_id', item.bundle_id),
+      supabase.from('brigade_assignments').select('closed_qty, defect_qty, status').eq('bundle_id', item.bundle_id),
+    ]);
+    let closed = 0;
+    for (const p of pkgRes.data ?? []) closed += Number(p.packed_qty ?? 0) + Number(p.defect_qty ?? 0);
+    if (!brigRes.error) {
+      for (const b of brigRes.data ?? []) {
+        if (b.status === 'cancelled') continue;
+        closed += Number(b.closed_qty ?? 0) + Number(b.defect_qty ?? 0);
+      }
+    }
+    if (newInBundle < closed) {
+      return NextResponse.json(
+        { error: `Нельзя уменьшить: в пачке уже закрыто ${closed} шт (упаковано + брак). В пачке должно остаться не меньше ${closed} шт.` },
+        { status: 400 }
+      );
+    }
+  }
+
   const { error } = await supabase.from('cut_items').update(safePatch).eq('id', id);
   if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+
+  if (qtyChanged && item.bundle_id) {
+    const { error: bErr } = await supabase
+      .from('cut_bundles')
+      .update({ qty_total: newInBundle })
+      .eq('id', item.bundle_id);
+    if (bErr) return NextResponse.json({ error: `Позиция сохранена, но пачка не обновилась: ${bErr.message}` }, { status: 400 });
+  }
 
   // при смене модели — синхронизировать пачку (product_id, cut_name)
   if ('product_id' in safePatch && safePatch.product_id && item.bundle_id) {

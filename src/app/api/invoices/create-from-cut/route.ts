@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     .single();
 
   if (eCut || !cut) {
-    return NextResponse.json({ error: "Крои не найдены" }, { status: 404 });
+    return NextResponse.json({ error: "Крой не найден" }, { status: 404 });
   }
   if (cut.org_id !== org_id) {
     return NextResponse.json({ error: "Нет доступа" }, { status: 403 });

@@ -396,11 +396,27 @@ export async function saveProductOperations(
 
 // ======================= Настройки производства =======================
 
-export type ProductionSettings = { sewer_hourly_rate: number; available: boolean };
+export type ProductionSettings = {
+  sewer_hourly_rate: number;
+  /** Запрет упаковки кроя, который не выдан швее (без авто-выдачи задним числом) */
+  forbid_packaging_without_assignment: boolean;
+  available: boolean;
+};
+
+export const MIGRATION_PACKAGING_FLAG_HINT =
+  "Примените миграцию supabase/migrations/20251224_forbid_packaging_without_assignment.sql";
+
+const DEFAULT_PROD_SETTINGS: ProductionSettings = {
+  sewer_hourly_rate: 0,
+  forbid_packaging_without_assignment: false,
+  available: true,
+};
 
 /**
- * Настройки производства организации (production_settings): пока только ЗП швеи в час.
- * Если таблица ещё не создана (миграция 20251223 не применена) — available=false, ставка 0.
+ * Настройки производства организации (production_settings): ЗП швеи в час и запрет упаковки без выдачи.
+ * Если таблица ещё не создана (миграция 20251223 не применена) — available=false, значения по умолчанию.
+ * Если колонки forbid_packaging_without_assignment ещё нет (миграция 20251224 не применена) —
+ * ставим false и читаем только ЗП.
  */
 export async function loadProductionSettings(
   supabase: SupabaseClient,
@@ -408,36 +424,84 @@ export async function loadProductionSettings(
 ): Promise<{ settings: ProductionSettings; error: string | null }> {
   const { data, error } = await supabase
     .from("production_settings")
-    .select("sewer_hourly_rate")
+    .select("sewer_hourly_rate, forbid_packaging_without_assignment")
     .eq("org_id", orgId)
     .maybeSingle();
   if (error) {
     if (isMissingBrigadeTable(error)) {
-      return { settings: { sewer_hourly_rate: 0, available: false }, error: null };
+      // Колонка настройки могла ещё не появиться — пробуем прочитать только ЗП в час
+      const fallback = await supabase
+        .from("production_settings")
+        .select("sewer_hourly_rate")
+        .eq("org_id", orgId)
+        .maybeSingle();
+      if (fallback.error) {
+        if (isMissingBrigadeTable(fallback.error)) {
+          return { settings: { ...DEFAULT_PROD_SETTINGS, available: false }, error: null };
+        }
+        return { settings: { ...DEFAULT_PROD_SETTINGS }, error: fallback.error.message };
+      }
+      return {
+        settings: {
+          sewer_hourly_rate: Number((fallback.data as any)?.sewer_hourly_rate ?? 0) || 0,
+          forbid_packaging_without_assignment: false,
+          available: true,
+        },
+        error: null,
+      };
     }
-    return { settings: { sewer_hourly_rate: 0, available: true }, error: error.message };
+    return { settings: { ...DEFAULT_PROD_SETTINGS }, error: error.message };
   }
   return {
-    settings: { sewer_hourly_rate: Number((data as any)?.sewer_hourly_rate ?? 0) || 0, available: true },
+    settings: {
+      sewer_hourly_rate: Number((data as any)?.sewer_hourly_rate ?? 0) || 0,
+      forbid_packaging_without_assignment: Boolean((data as any)?.forbid_packaging_without_assignment),
+      available: true,
+    },
     error: null,
   };
 }
 
-/** Сохранение ЗП швеи в час. */
+/** Частичное сохранение настроек производства (ЗП швеи в час и/или запрет упаковки без выдачи). */
+export async function saveProductionSettings(
+  supabase: SupabaseClient,
+  orgId: string,
+  patch: { sewer_hourly_rate?: number; forbid_packaging_without_assignment?: boolean }
+): Promise<{ error: string | null; missing?: boolean }> {
+  const upsert: Record<string, unknown> = { org_id: orgId, updated_at: new Date().toISOString() };
+  if (patch.sewer_hourly_rate !== undefined) {
+    upsert.sewer_hourly_rate = Math.max(0, Math.round((Number(patch.sewer_hourly_rate) || 0) * 100) / 100);
+  }
+  if (patch.forbid_packaging_without_assignment !== undefined) {
+    upsert.forbid_packaging_without_assignment = Boolean(patch.forbid_packaging_without_assignment);
+  }
+  const error = (
+    await supabase.from("production_settings").upsert(upsert, { onConflict: "org_id" })
+  ).error;
+  if (error && isMissingBrigadeTable(error) && patch.forbid_packaging_without_assignment !== undefined) {
+    // Колонки ещё нет (миграция 20251224 не применена) — отличаем отсутствие колонки от отсутствия таблицы
+    if (error.code === "42703" || error.code === "PGRST204" || /forbid_packaging_without_assignment/i.test(error.message ?? "")) {
+      return { error: `Колонка настройки ещё не создана в базе. ${MIGRATION_PACKAGING_FLAG_HINT}`, missing: true };
+    }
+    // Таблицы нет — если просили только ЗП, вернём прежнее сообщение про 20251223
+    return { error: `Таблица настроек производства не найдена. ${MIGRATION_MINUTES_HINT}`, missing: true };
+  }
+  if (error) {
+    if (isMissingBrigadeTable(error)) {
+      return { error: `Таблица настроек производства не найдена. ${MIGRATION_MINUTES_HINT}`, missing: true };
+    }
+    return { error: error.message };
+  }
+  return { error: null };
+}
+
+/** Сохранение ЗП швеи в час (совместимость со старыми вызовами). */
 export async function saveProductionHourlyRate(
   supabase: SupabaseClient,
   orgId: string,
   hourlyRate: number
 ): Promise<{ error: string | null; missing?: boolean }> {
-  const rate = Math.max(0, Math.round((Number(hourlyRate) || 0) * 100) / 100);
-  const { error } = await supabase
-    .from("production_settings")
-    .upsert({ org_id: orgId, sewer_hourly_rate: rate, updated_at: new Date().toISOString() }, { onConflict: "org_id" });
-  if (error) {
-    if (isMissingBrigadeTable(error)) return { error: `Таблица настроек производства не найдена. ${MIGRATION_MINUTES_HINT}`, missing: true };
-    return { error: error.message };
-  }
-  return { error: null };
+  return saveProductionSettings(supabase, orgId, { sewer_hourly_rate: hourlyRate });
 }
 
 // ======================= Бригады =======================

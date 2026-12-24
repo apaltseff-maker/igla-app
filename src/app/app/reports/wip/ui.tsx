@@ -116,7 +116,7 @@ export default function WipReportClient({
             <thead className="bg-bg">
               <tr>
                 <th className="px-2 py-1.5 text-left font-semibold">Дата</th>
-                <th className="px-2 py-1.5 text-left font-semibold">Крои</th>
+                <th className="px-2 py-1.5 text-left font-semibold">Крой</th>
                 <th className="px-2 py-1.5 text-left font-semibold">№ пачки</th>
                 <th className="px-2 py-1.5 text-left font-semibold">Артикул</th>
                 <th className="px-2 py-1.5 text-left font-semibold">Цвет</th>

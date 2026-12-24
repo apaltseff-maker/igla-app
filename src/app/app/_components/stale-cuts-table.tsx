@@ -26,14 +26,14 @@ export function StaleCutsTable({ cuts, staleDays }: Props) {
         <div>
           <div className="font-semibold">Давно накроили, но не выдали в работу</div>
           <div className="text-sm text-gray-600">
-            Крои со статусом &quot;Не выдан&quot; старше {staleDays} дней
+            Крой со статусом &quot;Не выдан&quot; старше {staleDays} дней
           </div>
         </div>
         <Link
           className="text-sm text-amber-700 hover:underline font-medium"
           href="/app/cuts?status=not_assigned&older_than_days=2"
         >
-          Перейти в крои →
+          Перейти в крой →
         </Link>
       </div>
 
@@ -76,7 +76,7 @@ export function StaleCutsTable({ cuts, staleDays }: Props) {
             {cuts.length === 0 && (
               <tr>
                 <td className="p-3 text-gray-500" colSpan={6}>
-                  Таких кроёв нет — отлично.
+                  Такого кроя нет — отлично.
                 </td>
               </tr>
             )}

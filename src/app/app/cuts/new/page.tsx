@@ -16,8 +16,8 @@ export default async function CutCreatePage() {
   if (!profile || !profile.org_id) {
     return (
       <EnsureProfileBlock
-        title="Создать ID кроёв"
-        description="Чтобы создать крои, нужно создать организацию для вашего аккаунта."
+        title="Создать ID кроя"
+        description="Чтобы создать крой, нужно создать организацию для вашего аккаунта."
       />
     );
   }
@@ -86,18 +86,18 @@ export default async function CutCreatePage() {
   return (
     <main className="p-6 space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Крои — создать ID</h1>
+        <h1 className="text-2xl font-semibold">Крой — создать ID</h1>
         <BackButton />
       </div>
 
       <form action={createCut} className="border rounded-lg p-4 grid gap-3 max-w-xl">
         <label className="grid gap-1">
-          <span className="text-sm">Дата кроёв</span>
+          <span className="text-sm">Дата кроя</span>
           <input type="date" name="cut_date" className="border rounded px-3 py-2" defaultValue={todayStr} required />
         </label>
 
         <label className="grid gap-1">
-          <span className="text-sm">Название кроёв (например 1, 2) *</span>
+          <span className="text-sm">Название кроя (например 1, 2) *</span>
           <input name="cut_name" className="border rounded px-3 py-2" required />
         </label>
 

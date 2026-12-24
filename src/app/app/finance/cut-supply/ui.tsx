@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 export type ModelSeat = {
@@ -17,6 +18,8 @@ export type ModelBundle = {
   cut_name: string | null;
   cut_date: string | null;
   product_id: string | null;
+  /** ID кроя — для перехода в карту кроя */
+  cut_id: string | null;
   total: number;
   closed: number;
   remaining: number;
@@ -68,6 +71,8 @@ export type FreeBundle = {
   cut_name: string | null;
   cut_date: string | null;
   product_id: string | null;
+  /** ID кроя — ссылка на карту кроя */
+  cut_id: string | null;
   display: string;
   remaining: number;
   inWork: number;
@@ -359,7 +364,7 @@ export default function CutSupplyClient({
   const perSewer = (r: { perSewer7: number; perSewer14: number; perSewer30: number }) =>
     win === "7" ? r.perSewer7 : win === "14" ? r.perSewer14 : r.perSewer30;
 
-  /** Темп модели = швеи, шившие модель за последние 30 дней × темп одной швеи за выбранный период */
+  /** Темп модели = швеи, которые шили модель за последние 30 дней × темп одной швеи за выбранный период */
   const modelPace = (r: { perSewer7: number; perSewer14: number; perSewer30: number; sewers30Count: number }) =>
     r.sewers30Count * perSewer(r);
 
@@ -754,7 +759,17 @@ export default function CutSupplyClient({
                         )}
                       </td>
                       <td className="px-3 py-2 font-semibold">
-                        {b.bundle_no ?? "—"}
+                        {b.cut_id && b.bundle_no ? (
+                          <Link
+                            href={`/app/cuts/${b.cut_id}?bundle_no=${encodeURIComponent(b.bundle_no)}`}
+                            className="text-accent hover:underline"
+                            title="Открыть карту кроя: накроено / в работе / упаковано, изменить количество или списать в брак"
+                          >
+                            {b.bundle_no}
+                          </Link>
+                        ) : (
+                          b.bundle_no ?? "—"
+                        )}
                         {b.closed > 0 && (
                           <div className="text-[11px] font-normal text-amber-700" title="По пачке уже есть упаковка/брак">
                             упаковано {n(b.closed)} из {n(b.total)}
@@ -966,7 +981,7 @@ export default function CutSupplyClient({
                             </table>
                             <div className="text-[12px] pt-1 border-t border-border space-y-1">
                               <div>
-                                Швей, шивших модель за последние 30 дней: <b>{r.sewers30Count}</b>
+                                Швей, которые шили модель за последние 30 дней: <b>{r.sewers30Count}</b>
                               </div>
                               <div>
                                 Темп модели = {r.sewers30Count} {plural(r.sewers30Count, "швея", "швеи", "швей")} ×{" "}
@@ -1057,7 +1072,19 @@ export default function CutSupplyClient({
                                 <tbody>
                                   {r.bundles.map((b) => (
                                     <tr key={b.bundle_id} className="border-t border-border">
-                                      <td className="py-1 font-semibold">{b.bundle_no ?? "—"}</td>
+                                      <td className="py-1 font-semibold">
+                                        {b.cut_id && b.bundle_no ? (
+                                          <Link
+                                            href={`/app/cuts/${b.cut_id}?bundle_no=${encodeURIComponent(b.bundle_no)}`}
+                                            className="text-accent hover:underline"
+                                            title="Открыть карту кроя"
+                                          >
+                                            {b.bundle_no}
+                                          </Link>
+                                        ) : (
+                                          b.bundle_no ?? "—"
+                                        )}
+                                      </td>
                                       <td className="py-1">
                                         {b.cut_name ?? "—"}
                                         {b.cut_date ? (
@@ -1124,11 +1151,12 @@ export default function CutSupplyClient({
           <b>Как считается.</b> Остаток кроя = накроено по пачкам минус уже закрытое (упаковано + брак по упаковке и
           закрыто + брак по бригадам). «В работе» — выдано швеям или бригадам, но ещё не упаковано. «Свободно» — ещё
           не выдано, лежит на складе (нажмите на карточку «Свободный крой», чтобы увидеть список пачек и удалить
-          устаревшие — галочки + «Удалить выбранные»; под датой кроя показан возраст пачки). Нажмите на
-          строку модели, чтобы раскрыть расчёт по ней.
+          устаревшие — галочки + «Удалить выбранные»; под датой кроя показан возраст пачки). Клик по № пачки
+          открывает карту кроя: по каждой пачке видно, сколько накроили, в работе и упаковано, и там можно изменить
+          количество или списать остаток в брак. Нажмите на строку модели, чтобы раскрыть расчёт по ней.
         </div>
         <div>
-          <b>Темп модели</b> = число швей, шивших модель за последние 30 дней, × темп одной швеи (упаковано за
+          <b>Темп модели</b> = число швей, которые шили модель за последние 30 дней, × темп одной швеи (упаковано за
           выбранный период ÷ число швей за этот период ÷ число календарных дней). Именно поэтому модель, которую шьёт
           одна швея, не даёт прогноз на весь цех. «Темп всего цеха» = сумма темпов всех моделей.
         </div>

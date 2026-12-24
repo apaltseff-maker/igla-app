@@ -417,7 +417,7 @@ export default function AssignmentsClient({ sewers }: { sewers: Sewer[] }) {
           <thead className="bg-bg">
             <tr>
               <th className="px-2 py-1.5 text-left font-semibold">Дата</th>
-              <th className="px-2 py-1.5 text-left font-semibold">Крои</th>
+              <th className="px-2 py-1.5 text-left font-semibold">Крой</th>
               <th className="px-2 py-1.5 text-left font-semibold">Пачка</th>
               <th className="px-2 py-1.5 text-left font-semibold">Швея</th>
               <th className="px-2 py-1.5 text-left font-semibold">Артикул / цвет / размер</th>

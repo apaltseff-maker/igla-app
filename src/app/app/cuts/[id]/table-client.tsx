@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, useRef, useEffect } from 'react';
+import { Fragment, useMemo, useState, useRef, useEffect } from 'react';
 
 function n(v: any) {
   const x = Number(v);
@@ -8,17 +8,21 @@ function n(v: any) {
 }
 
 function statusForRow(row: any) {
+  // Цифры движения приходят с сервера (page.tsx): накроено / в работе / упаковано / брак / остаток
   const qtyTotal = n(row.bundle_qty_total ?? row.qty);
   const assigned = n(row.assigned_qty);
   const packed = n(row.packed_qty);
-  const defect = n(row.defect_qty ?? row.waste_qty);
-  const closed = packed + defect;
+  const defect = n(row.defect_qty);
+  const closed = n(row.closed_qty ?? packed + defect);
+  const remaining = n(row.remaining_qty ?? Math.max(0, qtyTotal - closed));
+  const inWork = n(row.in_work_qty);
 
   if (qtyTotal <= 0) return '—';
-  if (assigned <= 0) return 'Не выдан швее';
-  if (closed < assigned) return 'В работе';
-  if (closed >= assigned && assigned >= qtyTotal) return 'Готово';
-  return 'В работе';
+  if (remaining <= 0) return 'Готово';
+  if (inWork <= 0 && assigned <= 0 && closed <= 0) return 'Не выдан швее';
+  if (inWork <= 0 && assigned <= 0) return 'Остался невыданный крой';
+  if (inWork > 0) return 'В работе';
+  return 'Есть остаток';
 }
 
 async function postJson(url: string, body: any) {
@@ -80,6 +84,59 @@ export default function ClientImpl({
   const [notice, setNotice] = useState<string | null>(null);
   const [deletingBulk, setDeletingBulk] = useState(false);
   const headerCheckboxRef = useRef<HTMLInputElement>(null);
+
+  // Корректировка пачки: изменить количество / списать остаток в брак (работает и с движениями)
+  const [adjustKey, setAdjustKey] = useState<string | null>(null);
+  const [adjustDraft, setAdjustDraft] = useState('');
+  const [adjustBusy, setAdjustBusy] = useState(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+
+  async function applyAdjust(
+    r: any,
+    mode: 'qty' | 'write_off',
+    value: number,
+  ) {
+    const bundleId = r.bundle_id ? String(r.bundle_id) : null;
+    if (!bundleId || adjustBusy) return;
+    const total = n(r.bundle_qty_total ?? r.qty);
+    const closed = n(r.closed_qty ?? n(r.packed_qty) + n(r.defect_qty));
+    const remaining = n(r.remaining_qty ?? Math.max(0, total - closed));
+    const newTotal = mode === 'qty' ? value : total - value;
+    const writtenOff = Math.max(0, total - newTotal);
+    if (mode === 'write_off' && (value < 0 || value > total - closed)) {
+      setAdjustError(`Списать можно от 0 до ${total - closed} шт (не больше остатка пачки).`);
+      return;
+    }
+    if (mode === 'qty' && newTotal < closed) {
+      setAdjustError(`В пачке уже закрыто ${closed} шт (упаковано ${n(r.packed_qty)} + брак ${n(r.defect_qty)}). Меньше нельзя.`);
+      return;
+    }
+    const label = `№ ${r.bundle_no ?? ''} (${r.product_display || r.product_name || ''} ${r.color ?? ''} ${r.size ?? ''})`.trim();
+    const inWork = n(r.in_work_qty);
+    const note =
+      writtenOff > remaining
+        ? `\nВнимание: не в работе только ${remaining} шт — остальные ${writtenOff - remaining} шт числятся «в работе» (выданы швеям/бригадам). После списания они перестанут учитываться в остатках и в работе.`
+        : '';
+    const ok = confirm(
+      mode === 'qty'
+        ? `${label}\nИзменить количество в пачке: ${total} → ${newTotal} шт (списано ${writtenOff} шт)?${note}\nПозиция кроя тоже обновится; выдачи швеям, упаковка и ЗП не меняются.`
+        : `${label}\nСписать остаток в брак: ${value} шт (в пачке останется ${newTotal} шт из ${total}, в работе ${inWork} шт)?${note}\nСписание убирает крой из остатков, но не меняет ЗП и темп швей.`
+    );
+    if (!ok) return;
+    setAdjustBusy(true);
+    setAdjustError(null);
+    try {
+      const body: Record<string, any> = { id: bundleId };
+      if (mode === 'qty') body.qty_total = newTotal;
+      else body.write_off_qty = value;
+      await postJson('/api/cut-bundles/adjust', body);
+      location.reload();
+    } catch (e: any) {
+      setAdjustError(e.message || 'Ошибка');
+    } finally {
+      setAdjustBusy(false);
+    }
+  }
 
   type RowMeta = { key: string; itemId: string | null; bundleId: string | null; label: string };
   const rowMetas = useMemo<RowMeta[]>(() => {
@@ -573,9 +630,16 @@ export default function ClientImpl({
         </div>
       )}
 
-      <div className="overflow-auto border rounded-lg">
-        <table className="min-w-[1100px] w-full text-sm">
-          <thead className="bg-gray-50">
+      {adjustError && (
+        <div className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2 flex items-start justify-between gap-3">
+          <span>{adjustError}</span>
+          <button type="button" className="text-red-700 font-bold px-1" onClick={() => setAdjustError(null)} aria-label="Закрыть">×</button>
+        </div>
+      )}
+
+      <div className="overflow-auto border border-border rounded-xl bg-card shadow-soft">
+        <table className="min-w-[1280px] w-full text-sm">
+          <thead className="bg-bg/70 text-muted">
             <tr>
               <th className="p-2 w-8">
                 <input
@@ -589,16 +653,20 @@ export default function ClientImpl({
                   onChange={toggleAll}
                 />
               </th>
-              <th className="text-left p-2">Модель</th>
-              <th className="text-left p-2">Цвет</th>
-              <th className="text-left p-2">Размер</th>
-              <th className="text-left p-2">Раскроили</th>
-              <th className="text-left p-2">Брак ткани</th>
-              <th className="text-left p-2">В пачке</th>
-              <th className="text-left p-2">№ пачки</th>
-              <th className="text-left p-2">Печать</th>
-              <th className="text-left p-2">Статус</th>
-              <th className="text-left p-2 w-32 sticky right-0 bg-gray-50 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]">Действия</th>
+              <th className="text-left p-2 font-medium">Модель</th>
+              <th className="text-left p-2 font-medium">Цвет</th>
+              <th className="text-left p-2 font-medium">Размер</th>
+              <th className="text-left p-2 font-medium" title="Раскроено по позиции (с учётом брака ткани)">Раскроили</th>
+              <th className="text-left p-2 font-medium">Брак ткани</th>
+              <th className="text-left p-2 font-medium" title="Количество в пачке = раскроили − брак ткани">В пачке</th>
+              <th className="text-left p-2 font-medium">№ пачки</th>
+              <th className="text-left p-2 font-medium">Печать</th>
+              <th className="text-left p-2 font-medium text-right" title="Выдано швеям / бригадам и ещё не упаковано">В работе</th>
+              <th className="text-left p-2 font-medium text-right" title="Упаковано (годные) + брак швей/бригад">Упаковано</th>
+              <th className="text-left p-2 font-medium text-right" title="Брак упаковки + браковка бригад">Брак</th>
+              <th className="text-left p-2 font-medium" title="Ещё не упаковано и не выдано в работу">Остаток</th>
+              <th className="text-left p-2 font-medium">Статус</th>
+              <th className="text-left p-2 font-medium w-40 sticky right-0 bg-bg shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]">Действия</th>
             </tr>
           </thead>
           <tbody>
@@ -616,11 +684,26 @@ export default function ClientImpl({
                 !!highlightBundleNo && String(r.bundle_no ?? '') === highlightBundleNo;
 
               const isSelected = selected.has(rowKey);
+
+              // Движение по пачке (одно и то же для всех строк с этим bundle_id)
+              const bundleTotal = n(r.bundle_qty_total ?? qty);
+              const inWorkQty = n(r.in_work_qty);
+              const packedQty = n(r.packed_qty);
+              const defectQty = n(r.defect_qty);
+              const closedQty = n(r.closed_qty ?? packedQty + defectQty);
+              const remainingQty = n(r.remaining_qty ?? Math.max(0, bundleTotal - closedQty));
+              const closedLabel = packedQty + defectQty > 0 ? `из ${bundleTotal}` : '';
+              const inWorkBreakdown = [
+                n(r.in_work_regular) > 0 ? `швеи: ${n(r.in_work_regular)}` : '',
+                n(r.in_work_brig) > 0 ? `бригады: ${n(r.in_work_brig)}` : '',
+              ].filter(Boolean).join(', ');
+              const canAdjust = !!r.bundle_id && !isEditing;
+              const isAdjustOpen = adjustKey === rowKey;
               return (
+                <Fragment key={rowKey}>
                 <tr
-                  key={rowKey}
                   id={isHighlighted ? 'bundle-highlight' : undefined}
-                  className={`border-t align-top hover:bg-gray-50 ${isEditing ? 'bg-amber-50/50' : ''} ${
+                  className={`border-t border-border align-top hover:bg-bg/50 ${isEditing || isAdjustOpen ? 'bg-amber-50/50' : ''} ${
                     isSelected ? 'bg-red-50/60' : ''
                   } ${
                     isHighlighted ? 'bg-amber-100 ring-2 ring-amber-400 ring-inset' : ''
@@ -747,67 +830,194 @@ export default function ClientImpl({
                   )}
 
                   <td className="p-2 font-medium">{isEditing && editingDraft ? Math.max(0, editingDraft.qty - editingDraft.waste_qty) : inBundle}</td>
-                  <td className="p-2 font-semibold text-gray-700 select-none">
+                  <td className="p-2 font-semibold text-text select-none tabular-nums">
                     {r.bundle_no ?? ''}
                   </td>
                   <td className="p-2">
                     {r.bundle_no ? (
-                      <a className="underline" href={`/print/30x20?bundle=${encodeURIComponent(r.bundle_no)}`} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>
+                      <a className="underline text-accent hover:opacity-80" href={`/print/30x20?bundle=${encodeURIComponent(r.bundle_no)}`} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>
                         Печать
                       </a>
                     ) : ''}
                   </td>
-                  <td className="p-2">{status}</td>
-                  <td className="p-2 whitespace-nowrap sticky right-0 bg-white border-l border-gray-100 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]" onClick={e => e.stopPropagation()}>
+                  <td className="p-2 text-right tabular-nums" title={inWorkBreakdown || undefined}>
+                    {r.bundle_id ? (
+                      <span className={inWorkQty > 0 ? 'font-medium text-accent' : 'text-muted'}>{inWorkQty}</span>
+                    ) : '—'}
+                  </td>
+                  <td className="p-2 text-right tabular-nums">
+                    {r.bundle_id ? (
+                      <span>
+                        <span className="font-medium">{packedQty}</span>
+                        {closedLabel && <span className="text-muted text-xs"> {closedLabel}</span>}
+                      </span>
+                    ) : '—'}
+                  </td>
+                  <td className="p-2 text-right tabular-nums">
+                    {r.bundle_id ? (
+                      <span className={defectQty > 0 ? 'font-medium text-danger' : 'text-muted'}>{defectQty}</span>
+                    ) : '—'}
+                  </td>
+                  <td className="p-2 text-right tabular-nums">
+                    {r.bundle_id ? (
+                      <span className={remainingQty > 0 ? 'font-semibold' : 'text-success font-medium'}>{remainingQty}</span>
+                    ) : '—'}
+                  </td>
+                  <td className="p-2">
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap ${
+                        status === 'Готово'
+                          ? 'bg-success/15 text-success'
+                          : status === 'В работе'
+                            ? 'bg-accent/10 text-accent'
+                            : status === 'Не выдан швее' || status === '—'
+                              ? 'bg-bg text-muted'
+                              : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {status}
+                    </span>
+                  </td>
+                  <td className="p-2 whitespace-nowrap sticky right-0 bg-card border-l border-border shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]" onClick={e => e.stopPropagation()}>
                     {r.bundle_id && (
-                      <>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         {isEditing ? (
                           <button
                             type="button"
-                            className="text-sm text-green-700 font-medium px-2"
+                            className="text-sm text-success font-medium px-1"
                             onClick={() => saveEditRow(rowKey)}
                             disabled={busy}
                           >
                             Готово
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            className="text-sm underline px-1"
-                            onClick={(e) => { e.stopPropagation(); startEditRow(r, rowKey); }}
-                          >
-                            Редактировать
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="text-sm underline px-1 hover:opacity-80"
+                              onClick={(e) => { e.stopPropagation(); startEditRow(r, rowKey); }}
+                              title="Изменить модель, цвет, размер, раскроили, брак ткани"
+                            >
+                              Редактировать
+                            </button>
+                            {canAdjust && (
+                              <button
+                                type="button"
+                                className={`text-sm px-1 underline decoration-dotted hover:opacity-80 ${isAdjustOpen ? 'text-accent font-medium' : 'text-accent'}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAdjustError(null);
+                                  if (isAdjustOpen) { setAdjustKey(null); return; }
+                                  setAdjustKey(rowKey);
+                                  setAdjustDraft(String(Math.max(0, bundleTotal)));
+                                }}
+                                title="Изменить количество в пачке или списать остаток в брак (работает и при наличии движений)"
+                              >
+                                Кол-во / брак
+                              </button>
+                            )}
+                          </>
                         )}
                         {isBundleOnly ? (
                           <button
                             type="button"
-                            className="text-red-600 font-bold px-2"
+                            className="text-danger font-bold px-1"
                             onClick={() => deleteBundle(r.bundle_id)}
-                            title="Удалить пачку"
+                            title="Удалить пачку (если нет движений)"
                           >
                             ×
                           </button>
                         ) : (
                           <button
                             type="button"
-                            className="text-red-600 font-bold px-2"
+                            className="text-danger font-bold px-1"
                             onClick={() => deleteRow(itemId)}
-                            title="Удалить"
+                            title="Удалить (если нет движений)"
                           >
                             ×
                           </button>
                         )}
-                      </>
+                      </div>
                     )}
                   </td>
                 </tr>
+                {isAdjustOpen && r.bundle_id && (
+                  <tr key={`${rowKey}-adjust`} className="bg-amber-50/70 border-t border-amber-200">
+                    <td colSpan={15} className="p-3">
+                      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+                        <div className="text-[13px] leading-5">
+                          <div className="font-medium">Пачка № {r.bundle_no ?? ''} — {model} {r.color ?? ''} {r.size ?? ''}</div>
+                          <div className="text-muted">
+                            Накроили <b className="tabular-nums">{bundleTotal}</b> шт ·
+                            в работе <b className="tabular-nums">{inWorkQty}</b> ·
+                            упаковано <b className="tabular-nums">{packedQty}</b> ·
+                            брак <b className="tabular-nums">{defectQty}</b> ·
+                            осталось (<b>не в работе</b>) <b className="tabular-nums">{Math.max(0, remainingQty - inWorkQty)}</b> шт
+                          </div>
+                          <div className="text-xs text-muted mt-0.5">
+                            Меньше уже закрытого ({closedQty} шт: упаковано + брак) уменьшить нельзя. Списание убирает крой из остатков, но не меняет ЗП и темп швей.
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-end gap-2">
+                          <label className="text-[12px] text-muted">
+                            <div className="mb-1">Новое количество в пачке, шт (сейчас {bundleTotal})</div>
+                            <input
+                              type="number"
+                              min={Math.max(1, closedQty)}
+                              max={bundleTotal}
+                              step={1}
+                              className="h-9 w-28 rounded-lg border border-border bg-background px-2 text-[13px] tabular-nums"
+                              value={adjustDraft}
+                              onChange={(e) => setAdjustDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const v = Number(adjustDraft);
+                                  if (Number.isInteger(v) && v > 0) applyAdjust(r, 'qty', v);
+                                }
+                                if (e.key === 'Escape') setAdjustKey(null);
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={adjustBusy}
+                            className="h-9 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-contrast disabled:opacity-50"
+                            onClick={() => {
+                              const v = Number(adjustDraft);
+                              if (!Number.isInteger(v) || v <= 0) { setAdjustError('Введите целое количество больше 0.'); return; }
+                              applyAdjust(r, 'qty', v);
+                            }}
+                          >
+                            {adjustBusy ? '…' : 'Применить кол-во'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={adjustBusy || remainingQty <= 0}
+                            className="h-9 rounded-lg border border-danger/40 bg-danger/10 px-3 text-[13px] font-medium text-danger disabled:opacity-40"
+                            onClick={() => applyAdjust(r, 'write_off', remainingQty)}
+                            title="Списать весь остаток пачки (не упаковано и не в работе) в брак/утеряно"
+                          >
+                            Списать остаток в брак ({remainingQty} шт)
+                          </button>
+                          <button
+                            type="button"
+                            className="h-9 rounded-lg border border-border px-3 text-[13px] hover:bg-bg/70"
+                            onClick={() => setAdjustKey(null)}
+                          >
+                            Закрыть
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
 
             {rows.length === 0 && (
               <tr>
-                <td className="p-2 text-gray-500" colSpan={11}>
+                <td className="p-4 text-muted" colSpan={15}>
                   Пока нет позиций
                 </td>
               </tr>
@@ -816,8 +1026,8 @@ export default function ClientImpl({
         </table>
       </div>
 
-      <p className="text-xs text-gray-500">
-        Редактировать — открыть строку для правки модели (из справочника или создать новую), цвета, размера, раскроили, брака. Готово — применить изменения. Числа можно также менять кликом. Удаление: × (с подтверждением) или галочками — можно выделить несколько строк и удалить их сразу.
+      <p className="text-xs text-muted">
+        Редактировать — открыть строку для правки модели (из справочника или создать новую), цвета, размера, раскроили, брака ткани. Готово — применить изменения. Числа можно также менять кликом. «Кол-во / брак» — изменить количество в пачке или списать остаток в брак, в том числе для пачек с выдачами и упаковкой (такие пачки нельзя удалить, но можно уменьшить до фактического остатка). Удаление: × (с подтверждением) или галочками — можно выделить несколько строк и удалить их сразу.
       </p>
     </section>
   );

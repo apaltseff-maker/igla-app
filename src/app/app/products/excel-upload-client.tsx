@@ -78,22 +78,22 @@ export default function ExcelUploadClient() {
     <>
       <button
         onClick={() => setShowModal(true)}
-        className="rounded bg-blue-600 text-white py-2 px-4 text-sm hover:bg-blue-700"
+        className="h-9 px-3 rounded-lg border border-border bg-card text-[13px] hover:bg-bg"
       >
         Загрузить через Excel
       </button>
 
       {showModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4 space-y-4">
-            <h2 className="text-xl font-semibold">Загрузка моделей из Excel</h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-card space-y-4">
+            <h2 className="text-lg font-semibold">Загрузка моделей из Excel</h2>
 
             <div className="space-y-2">
               <div>
                 <a
                   href="/api/products/template"
                   download
-                  className="text-blue-600 underline text-sm"
+                  className="text-accent underline text-[13px]"
                   onClick={downloadTemplate}
                 >
                   Скачать шаблон Excel
@@ -101,29 +101,29 @@ export default function ExcelUploadClient() {
               </div>
 
               <label className="block">
-                <span className="text-sm mb-1 block">Выберите файл Excel:</span>
+                <span className="text-[13px] text-muted mb-1 block">Выберите файл Excel:</span>
                 <input
                   type="file"
                   accept=".xlsx,.xls"
                   onChange={handleFileChange}
-                  className="w-full border rounded px-3 py-2"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-[13px]"
                 />
               </label>
 
               {file && (
-                <div className="text-sm text-gray-600">
+                <div className="text-[13px] text-muted">
                   Выбран файл: {file.name}
                 </div>
               )}
 
               {error && (
-                <div className="text-sm text-red-600 bg-red-50 p-3 rounded border border-red-200 whitespace-pre-line">
+                <div className="text-[13px] text-danger bg-danger/10 p-3 rounded-lg border border-danger/30 whitespace-pre-line">
                   {error}
                 </div>
               )}
 
               {success && (
-                <div className="text-sm text-green-600 bg-green-50 p-3 rounded border border-green-200">
+                <div className="text-[13px] text-emerald-700 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
                   {success}
                 </div>
               )}
@@ -137,7 +137,7 @@ export default function ExcelUploadClient() {
                   setError(null);
                   setSuccess(null);
                 }}
-                className="px-4 py-2 border rounded text-sm"
+                className="h-9 px-4 rounded-lg border border-border text-[13px] hover:bg-bg disabled:opacity-50"
                 disabled={loading}
               >
                 Отмена
@@ -145,7 +145,7 @@ export default function ExcelUploadClient() {
               <button
                 onClick={handleUpload}
                 disabled={loading || !file}
-                className="px-4 py-2 bg-black text-white rounded text-sm disabled:opacity-60"
+                className="h-9 px-4 rounded-lg bg-primary text-primary-contrast text-[13px] font-medium hover:opacity-90 disabled:opacity-50"
               >
                 {loading ? 'Загрузка...' : 'Загрузить'}
               </button>

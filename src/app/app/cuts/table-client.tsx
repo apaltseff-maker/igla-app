@@ -114,7 +114,7 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
 
     const ok = confirm(
       ids.length === 1
-        ? "Удалить эти крои? (Если есть движение — удаление будет запрещено)"
+        ? "Удалить этот крой? (Если есть движение — удаление будет запрещено)"
         : `Удалить выбранные крои (${ids.length} шт.)? (Если по крою есть движение — он не будет удалён)`
     );
     if (!ok) return;
@@ -167,7 +167,7 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
         setSkipped(skippedList);
       } else if (deleted.length > 0) {
         setNotice(
-          deleted.length === 1 ? "Крои удалены" : `Удалено кроёв: ${deleted.length}`
+          deleted.length === 1 ? "Крой удалён" : `Удалено кроёв: ${deleted.length}`
         );
       }
     } catch (e) {
@@ -205,7 +205,7 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
             </button>
           </>
         ) : (
-          <span className="text-[13px] text-muted">Отметьте галочками крои, чтобы удалить их сразу</span>
+          <span className="text-[13px] text-muted">Отметьте галочками строки, чтобы удалить их сразу</span>
         )}
       </div>
 
@@ -218,7 +218,7 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
       {skipped.length > 0 && (
         <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
           <div className="font-medium mb-1">
-            Не удалено кроёв: {skipped.length}
+            Не удалено кроев: {skipped.length}
           </div>
           <ul className="list-disc pl-5 space-y-0.5">
             {skipped.map((s) => (
@@ -227,6 +227,10 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
               </li>
             ))}
           </ul>
+          <div className="mt-1 text-amber-900/80">
+            По такому крою есть движение — удалить его целиком нельзя. Откройте крой, найдите номер пачки и нажмите
+            «Кол-во / брак», чтобы уменьшить количество или списать остаток в брак.
+          </div>
         </div>
       )}
 
@@ -249,8 +253,8 @@ export default function CutsTableClient({ cuts, totalCount, currentPage, totalPa
                 <input
                   ref={headerCheckboxRef}
                   type="checkbox"
-                  aria-label="Выбрать все крои на странице"
-                  title="Выбрать все крои на странице"
+                  aria-label="Выбрать все строки на странице"
+                  title="Выбрать все строки на странице"
                   className="h-4 w-4 cursor-pointer align-middle"
                   checked={allSelected}
                   disabled={visibleIds.length === 0 || busy}

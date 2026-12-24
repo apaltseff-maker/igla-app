@@ -108,40 +108,83 @@ export default async function CutDetailsPage({
     return Number.isFinite(num) && String(s ?? '').trim() !== '' ? 100 + num : 50;
   }
   const merged = [...itemsList, ...bundlesOnlyList] as any[];
-  // Обогащение assigned_qty/packed_qty из таблиц (если RPC вернул нули — миграция не применена или RLS)
+  // Обогащение движением по пачке (выдачи швеям, упаковка/брак, бригады) — считаем напрямую из таблиц
+  // по правилам орг, чтобы цифры на карте кроя совпадали с «Достаточностью кроя» и упаковкой:
+  //   накроено = cut_bundles.qty_total
+  //   упаковано = Σ packaging_events.packed_qty
+  //   брак = Σ packaging_events.defect_qty + Σ brigade_assignments.defect_qty (не отменённые)
+  //   в работе = min(остаток, max(0, выдано швеям − упаковано − брак упаковки) + активные бригадные выдачи)
+  //   остаток = max(0, накроено − упаковано − брак − закрыто бригадами)
   const bundleIds = [...new Set(merged.map((r: any) => r.bundle_id).filter(Boolean))] as string[];
   if (bundleIds.length > 0) {
     const [
       { data: assignments },
       { data: packaging },
       { data: bundleTotals },
+      { data: brigades },
     ] = await Promise.all([
-      supabase.from('sewing_assignments').select('bundle_id, sewer_employee_id, qty').in('bundle_id', bundleIds),
-      supabase.from('packaging_events').select('bundle_id, sewer_employee_id, packed_qty').in('bundle_id', bundleIds),
-      supabase.from('cut_bundles').select('id, qty_total').eq('cut_id', cutId).in('id', bundleIds),
+      supabase.from('sewing_assignments').select('bundle_id, qty').eq('org_id', orgId).in('bundle_id', bundleIds),
+      supabase.from('packaging_events').select('bundle_id, packed_qty, defect_qty').eq('org_id', orgId).in('bundle_id', bundleIds),
+      supabase.from('cut_bundles').select('id, qty_total').eq('org_id', orgId).eq('cut_id', cutId).in('id', bundleIds),
+      supabase
+        .from('brigade_assignments')
+        .select('bundle_id, qty, closed_qty, defect_qty, status')
+        .eq('org_id', orgId)
+        .in('bundle_id', bundleIds)
+        .neq('status', 'cancelled'),
     ]);
     const qtyTotalByBundle: Record<string, number> = {};
     for (const b of bundleTotals ?? []) {
       qtyTotalByBundle[b.id as string] = Number(b.qty_total ?? 0);
     }
-    const assignmentSet = new Set((assignments ?? []).map((a: any) => `${a.bundle_id}:${a.sewer_employee_id}`));
     const assignedByBundle: Record<string, number> = {};
     const packedByBundle: Record<string, number> = {};
+    const defectByBundle: Record<string, number> = {};
     for (const a of assignments ?? []) {
       const bid = a.bundle_id as string;
       assignedByBundle[bid] = (assignedByBundle[bid] ?? 0) + Number(a.qty ?? 0);
     }
     for (const p of packaging ?? []) {
-      if (!assignmentSet.has(`${p.bundle_id}:${p.sewer_employee_id}`)) continue;
       const bid = p.bundle_id as string;
       packedByBundle[bid] = (packedByBundle[bid] ?? 0) + Number(p.packed_qty ?? 0);
+      defectByBundle[bid] = (defectByBundle[bid] ?? 0) + Number(p.defect_qty ?? 0);
+    }
+    const brigInWorkByBundle: Record<string, number> = {};
+    const brigClosedByBundle: Record<string, number> = {};
+    const brigDefectByBundle: Record<string, number> = {};
+    for (const b of brigades ?? []) {
+      const bid = b.bundle_id as string;
+      const qty = Number(b.qty ?? 0);
+      const closedQty = Number(b.closed_qty ?? 0);
+      const defQty = Number(b.defect_qty ?? 0);
+      brigDefectByBundle[bid] = (brigDefectByBundle[bid] ?? 0) + defQty;
+      brigClosedByBundle[bid] = (brigClosedByBundle[bid] ?? 0) + closedQty + defQty;
+      if (b.status === 'in_work') {
+        brigInWorkByBundle[bid] = (brigInWorkByBundle[bid] ?? 0) + Math.max(0, qty - closedQty - defQty);
+      }
     }
     for (const row of merged) {
       if (!row.bundle_id) continue;
       const bid = row.bundle_id as string;
-      if (row.bundle_qty_total == null && qtyTotalByBundle[bid] != null) row.bundle_qty_total = qtyTotalByBundle[bid];
-      if (assignedByBundle[bid] !== undefined) row.assigned_qty = assignedByBundle[bid];
-      if (packedByBundle[bid] !== undefined) row.packed_qty = packedByBundle[bid];
+      const total = qtyTotalByBundle[bid] ?? Number(row.bundle_qty_total ?? row.qty ?? 0);
+      if (row.bundle_qty_total == null && qtyTotalByBundle[bid] != null) row.bundle_qty_total = total;
+      const assigned = assignedByBundle[bid] ?? 0;
+      const packed = packedByBundle[bid] ?? 0;
+      const sealDefect = defectByBundle[bid] ?? 0;
+      const brigDefect = brigDefectByBundle[bid] ?? 0;
+      const brigClosed = brigClosedByBundle[bid] ?? 0;
+      const closed = Math.min(total, Math.max(0, packed + sealDefect + brigClosed));
+      const remaining = Math.max(0, total - closed);
+      const inWorkRegularRaw = Math.max(0, assigned - packed - sealDefect);
+      const inWorkRaw = inWorkRegularRaw + (brigInWorkByBundle[bid] ?? 0);
+      row.assigned_qty = assigned;
+      row.packed_qty = packed;
+      row.defect_qty = sealDefect + brigDefect;
+      row.in_work_qty = Math.min(remaining, inWorkRaw);
+      row.in_work_regular = Math.min(remaining, inWorkRegularRaw);
+      row.in_work_brig = brigInWorkByBundle[bid] ?? 0;
+      row.closed_qty = closed;
+      row.remaining_qty = remaining;
     }
   }
   const safeItems = merged.sort((a, b) => {
@@ -193,9 +236,9 @@ export default async function CutDetailsPage({
   return (
     <main className="p-6 space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Крои</h1>
+        <h1 className="text-2xl font-semibold">Крой</h1>
         <div className="flex gap-3 items-center">
-          <a className="text-sm underline" href="/app/cuts">Список кроёв</a>
+          <a className="text-sm underline" href="/app/cuts">Список кроя</a>
           <BackButton />
         </div>
       </div>

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
 /**
- * Удаление кроёв (одного или сразу нескольких).
+ * Удаление кроя (одного или сразу нескольких).
  *
  * Тело запроса:
  *   { cut_ids: string[] }  — массовое удаление
@@ -49,7 +49,7 @@ export async function POST(req: Request) {
 
   if (cutIds.length === 0) return NextResponse.json({ error: "bad_request" }, { status: 400 });
   if (cutIds.length > MAX_CUTS) {
-    return NextResponse.json({ error: `За один раз можно удалить не более ${MAX_CUTS} кроёв` }, { status: 400 });
+    return NextResponse.json({ error: `За один раз можно удалить не более ${MAX_CUTS} записей` }, { status: 400 });
   }
 
   // Организация пользователя — всё скоупим по org_id
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
   const orgId = profile?.org_id as string | null | undefined;
   if (!orgId) return NextResponse.json({ error: "forbidden" }, { status: 403 });
 
-  // 1) Какие из переданных кроёв принадлежат организации
+  // 1) Какие из переданных записей о крое принадлежат организации
   const { data: ownedCuts, error: cutsErr } = await supabase
     .from("cuts")
     .select("id")
@@ -179,14 +179,14 @@ export async function POST(req: Request) {
       skipped.push({
         cut_id: id,
         reason: ordered[0],
-        error: `Нельзя удалить крои: ${ordered.map((r) => REASON_TEXT[r]).join(", ")}`,
+        error: `Нельзя удалить крой: ${ordered.map((r) => REASON_TEXT[r]).join(", ")}`,
       });
     } else {
       toDelete.push(id);
     }
   }
 
-  // 4) Удаляем только разрешённые крои, в порядке, безопасном для внешних ключей:
+  // 4) Удаляем только разрешённые записи о крое, в порядке, безопасном для внешних ключей:
   //    bundle_items -> cut_items -> cut_bundles -> cuts
   const deleted: string[] = [];
   const failed: Skipped[] = [];
@@ -226,7 +226,7 @@ export async function POST(req: Request) {
     if (deleted.length === 0) {
       const first = allSkipped[0];
       return NextResponse.json(
-        { error: first?.error ?? "Не удалось удалить крои", skipped: allSkipped },
+        { error: first?.error ?? "Не удалось удалить крой", skipped: allSkipped },
         { status: first?.reason === "not_found" ? 404 : 409 }
       );
     }

@@ -51,7 +51,7 @@ type Row = {
 };
 
 
-export default function PackagingClient() {
+export default function PackagingClient({ forbidWithoutAssignment = false }: { forbidWithoutAssignment?: boolean }) {
   const router = useRouter();
 
   const [partyNo, setPartyNo] = useState("");
@@ -179,10 +179,14 @@ export default function PackagingClient() {
     });
   }, [rows, f]);
 
-  return (
-    <main className="space-y-4">
-      <h1 className="text-2xl font-semibold">Упаковка</h1>
+  // Сколько не хватает выдачи швее, чтобы упаковать введённое количество (режим запрета)
+  const missingAssign = preview
+    ? Math.max(preview.closed_to_sewer + (packed || 0) + (defect || 0) - preview.assigned_to_sewer, 0)
+    : 0;
+  const blockedBySetting = forbidWithoutAssignment && !!preview && missingAssign > 0;
 
+  return (
+    <div className="space-y-4">
       {/* Шаг 1: ввод партии */}
       <div className="border border-border rounded-xl p-4 bg-card shadow-soft">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-3 items-end">
@@ -231,6 +235,15 @@ export default function PackagingClient() {
               </div>
             </div>
 
+            {blockedBySetting && (
+              <div className="mb-4 rounded-lg border border-amber-400 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
+                Швее <b>{preview.sewer_code}</b> выдано {preview.assigned_to_sewer} шт, а упаковано/брак будет{" "}
+                {preview.closed_to_sewer + (packed || 0) + (defect || 0)} шт — не хватает <b>{missingAssign} шт</b>.
+                Сначала оформите выдачу в разделе{" "}
+                <a href="/app/assignments" className="underline font-medium">«Выдача швее»</a>.
+              </div>
+            )}
+
             {/* Ввод количества */}
             <div className="grid grid-cols-2 sm:grid-cols-[140px_140px_140px_1fr] gap-3 items-end">
               <label className="grid gap-1 min-w-0">
@@ -271,7 +284,8 @@ export default function PackagingClient() {
                 <button
                   className="h-10 rounded-xl bg-primary text-primary-contrast font-medium text-sm px-4 disabled:opacity-50 hover:opacity-90 transition-opacity"
                   onClick={addPackaging}
-                  disabled={busy}
+                  disabled={busy || blockedBySetting}
+                  title={blockedBySetting ? "Крой не выдан швее — сначала оформите выдачу" : undefined}
                   type="button"
                 >
                   {busy ? "..." : "Добавить"}
@@ -385,6 +399,6 @@ export default function PackagingClient() {
           </tbody>
         </table>
       </div>
-    </main>
+    </div>
   );
 }

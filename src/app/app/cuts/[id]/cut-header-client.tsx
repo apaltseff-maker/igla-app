@@ -146,7 +146,7 @@ export default function CutHeaderClient({
     <div className="border rounded-lg p-4 space-y-3">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <div className="text-sm text-gray-600">ID кроёв</div>
+          <div className="text-sm text-gray-600">ID кроя</div>
           <div className="text-lg font-semibold">{cut_name}</div>
           <div className="text-sm text-gray-600">
             {cut_date ? `Дата: ${formatRUDate(cut_date)}` : ""}

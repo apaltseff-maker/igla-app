@@ -3,10 +3,11 @@ import Link from "next/link";
 import { getAuthUser } from "@/lib/auth";
 import { NavLinkClient } from "./nav-link-client";
 import { PreconnectSupabase } from "./_components/preconnect-supabase";
+import { RatesMissingBanner } from "./_components/rates-missing-banner";
 
 const navItems = [
   { href: "/app", label: "Главная", icon: "🏠" },
-  { href: "/app/cuts", label: "Крои", icon: "✂️" },
+  { href: "/app/cuts", label: "Крой", icon: "✂️" },
   { href: "/app/assignments", label: "Выдача швее", icon: "📦" },
   { href: "/app/packaging", label: "Упаковка", icon: "📋" },
   { href: "/app/packaging/journal", label: "Журнал упаковки", icon: "📊" },
@@ -112,6 +113,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
         {/* Content */}
         <main className="p-6 md:p-8">
+          <RatesMissingBanner />
           {children}
         </main>
       </div>

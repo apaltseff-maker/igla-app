@@ -41,9 +41,9 @@ export function ToInvoiceClient({ rows }: { rows: Row[] }) {
     <main className="p-6 space-y-4">
       <div className="flex items-end justify-between gap-4">
         <div>
-          <h1 className="text-[20px] font-semibold">Крои без выставленных счетов</h1>
+          <h1 className="text-[20px] font-semibold">Крой без выставленных счетов</h1>
           <div className="text-[13px] text-muted-foreground">
-            Нажми на строку — откроется выставление счёта по кроям.
+            Нажми на строку — откроется выставление счёта по крою.
           </div>
         </div>
       </div>
@@ -51,7 +51,7 @@ export function ToInvoiceClient({ rows }: { rows: Row[] }) {
       {/* Фильтры как Excel */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <label className="space-y-1">
-          <div className="text-[12px] text-muted-foreground">Название кроёв</div>
+          <div className="text-[12px] text-muted-foreground">Название кроя</div>
           <input
             className="h-9 w-full rounded-md border border-border px-3 text-[13px]"
             value={qCut}
@@ -109,7 +109,7 @@ export function ToInvoiceClient({ rows }: { rows: Row[] }) {
             {filtered.length === 0 ? (
               <tr>
                 <td className="px-3 py-6 text-muted-foreground" colSpan={4}>
-                  Нет кроёв без счетов по текущим фильтрам.
+                  Нет кроя без счетов по текущим фильтрам.
                 </td>
               </tr>
             ) : null}

@@ -85,7 +85,7 @@ export default async function CounterpartyDetailPage({
         <BackButton />
         <div>
           <h1 className="text-[20px] font-semibold">{counterpartyName}</h1>
-          <div className="text-[13px] text-muted-foreground">Баланс, счета и крои по контрагенту</div>
+          <div className="text-[13px] text-muted-foreground">Баланс, счета и крой по контрагенту</div>
         </div>
         <Link
           className="ml-auto rounded bg-black text-white px-4 py-2 text-sm"
@@ -142,7 +142,7 @@ export default async function CounterpartyDetailPage({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-muted-foreground uppercase">Кроёв</div>
+            <div className="text-[11px] text-muted-foreground uppercase">Кроев</div>
             <div className="text-[16px] font-semibold tabular-nums">{cutsList.length}</div>
           </div>
         </div>

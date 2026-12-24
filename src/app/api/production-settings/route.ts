@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { getOrgId, loadProductionSettings, saveProductionHourlyRate } from "@/lib/brigades-server";
+import { getOrgId, loadProductionSettings, saveProductionSettings } from "@/lib/brigades-server";
 
 export const dynamic = "force-dynamic";
 
-const SaveSchema = z.object({
-  sewer_hourly_rate: z.coerce.number().min(0).max(1000000),
-});
+// Оба поля необязательны: старый клиент «Операций» шлёт только sewer_hourly_rate,
+// настройки шлют только forbid_packaging_without_assignment (или оба сразу).
+const SaveSchema = z
+  .object({
+    sewer_hourly_rate: z.coerce.number().min(0).max(1000000).optional(),
+    forbid_packaging_without_assignment: z.boolean().optional(),
+  })
+  .refine((v) => v.sewer_hourly_rate !== undefined || v.forbid_packaging_without_assignment !== undefined, {
+    message: "Нет ни одного поля для сохранения",
+  });
 
-/** GET — настройки производства (ЗП швеи в час). */
+/** GET — настройки производства (ЗП швеи в час, запрет упаковки без выдачи). */
 export async function GET() {
   const supabase = await createClient();
   const orgId = await getOrgId(supabase);
@@ -20,7 +27,7 @@ export async function GET() {
   return NextResponse.json({ ok: true, ...settings });
 }
 
-/** POST — сохранить ЗП швеи в час. */
+/** POST — сохранить настройки производства (частично). */
 export async function POST(req: Request) {
   const supabase = await createClient();
   const orgId = await getOrgId(supabase);
@@ -31,10 +38,12 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "invalid payload" }, { status: 400 });
   }
-  const res = await saveProductionHourlyRate(supabase, orgId, parsed.data.sewer_hourly_rate);
+  const res = await saveProductionSettings(supabase, orgId, parsed.data);
   if (res.error) {
     if (res.missing) return NextResponse.json({ ok: false, available: false, error: res.error }, { status: 409 });
     return NextResponse.json({ ok: false, error: res.error }, { status: 400 });
   }
-  return NextResponse.json({ ok: true, available: true, sewer_hourly_rate: parsed.data.sewer_hourly_rate });
+  // Возвращаем актуальные значения (часть может остаться прежней)
+  const { settings } = await loadProductionSettings(supabase, orgId);
+  return NextResponse.json({ ok: true, ...settings });
 }

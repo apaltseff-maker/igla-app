@@ -78,7 +78,7 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="rounded border border-border px-3 py-2 text-sm hover:bg-muted/50"
+        className="h-9 px-3 rounded-lg border border-border bg-card text-[13px] hover:bg-bg"
       >
         Повысить расценки на %
       </button>
@@ -87,23 +87,23 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 shadow-card max-h-[90vh] overflow-auto">
             <h2 className="text-lg font-semibold mb-1">Массовое изменение расценок</h2>
-            <p className="text-sm text-muted-foreground mb-4">
+            <p className="text-sm text-muted mb-4">
               Изменяет расценки всех активных моделей в справочнике на указанный процент.
               Отрицательное значение — понижение.
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-[180px_1fr] gap-3 items-end mb-4">
               <label className="grid gap-1 min-w-0">
-                <span className="text-sm">Процент изменения</span>
+                <span className="text-[13px]">Процент изменения</span>
                 <input
-                  className="w-full min-w-0 border rounded px-3 py-2 text-right tabular-nums"
+                  className="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-3 text-[13px] text-right tabular-nums focus:border-accent focus:outline-none"
                   inputMode="decimal"
                   value={percent}
                   onChange={(e) => setPercent(e.target.value)}
                   autoFocus
                 />
               </label>
-              <div className="text-sm text-muted-foreground pb-2">
+              <div className="text-[13px] text-muted pb-2">
                 {valid ? (
                   pct > 0 ? `Повышение на ${pct}%` : `Понижение на ${Math.abs(pct)}%`
                 ) : (
@@ -112,12 +112,12 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
               </div>
             </div>
 
-            <label className="flex items-start gap-2 mb-4 text-sm">
+            <label className="flex items-start gap-2 mb-4 text-[13px]">
               <input
                 type="checkbox"
                 checked={includeBundles}
                 onChange={(e) => setIncludeBundles(e.target.checked)}
-                className="mt-0.5"
+                className="mt-0.5 h-4 w-4"
               />
               <span>
                 Также изменить индивидуальные расценки пачек (если для пачки была вручную задана своя расценка)
@@ -125,30 +125,30 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
             </label>
 
             {valid && (
-              <div className="border rounded-lg overflow-auto max-h-[320px] mb-4">
-                <table className="w-full text-sm">
-                  <thead className="bg-gray-50 sticky top-0">
+              <div className="border border-border rounded-xl overflow-auto max-h-[320px] mb-4">
+                <table className="w-full text-[13px]">
+                  <thead className="bg-bg/70 text-muted sticky top-0">
                     <tr>
-                      <th className="text-left p-2">Модель</th>
-                      <th className="text-right p-2">Было</th>
-                      <th className="text-right p-2">Станет</th>
+                      <th className="text-left px-3 py-2 font-medium">Модель</th>
+                      <th className="text-right px-3 py-2 font-medium">Было</th>
+                      <th className="text-right px-3 py-2 font-medium">Станет</th>
                     </tr>
                   </thead>
                   <tbody>
                     {preview.map((p) => (
-                      <tr key={p.id} className="border-t">
-                        <td className="p-2">{p.display}</td>
-                        <td className="p-2 text-right tabular-nums text-muted-foreground">
+                      <tr key={p.id} className="border-t border-border">
+                        <td className="px-3 py-1.5">{p.display}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums text-muted">
                           {Number(p.base_rate).toFixed(2)}
                         </td>
-                        <td className="p-2 text-right tabular-nums font-medium">
+                        <td className="px-3 py-1.5 text-right tabular-nums font-medium">
                           {p.newRate.toFixed(2)}
                         </td>
                       </tr>
                     ))}
                     {preview.length === 0 && (
                       <tr>
-                        <td className="p-3 text-muted-foreground" colSpan={3}>
+                        <td className="px-3 py-3 text-muted" colSpan={3}>
                           Нет активных моделей с расценкой.
                         </td>
                       </tr>
@@ -159,10 +159,10 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
             )}
 
             {error && (
-              <div className="text-sm text-red-600 mb-3">{error}</div>
+              <div className="text-[13px] text-danger mb-3">{error}</div>
             )}
             {result && (
-              <div className="text-sm text-green-700 mb-3">✓ {result}</div>
+              <div className="text-[13px] text-emerald-700 mb-3">✓ {result}</div>
             )}
 
             <div className="flex justify-end gap-2">
@@ -170,7 +170,7 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
                 type="button"
                 onClick={close}
                 disabled={saving}
-                className="h-9 px-4 rounded-md border border-border text-sm hover:bg-muted/50 disabled:opacity-50"
+                className="h-9 px-4 rounded-lg border border-border text-[13px] hover:bg-bg disabled:opacity-50"
               >
                 Закрыть
               </button>
@@ -178,7 +178,7 @@ export function BumpRatesButton({ products }: { products: ProductLite[] }) {
                 type="button"
                 onClick={apply}
                 disabled={saving || !valid || preview.length === 0}
-                className="h-9 px-4 rounded-md bg-black text-white text-sm hover:bg-black/80 disabled:opacity-50"
+                className="h-9 px-4 rounded-lg bg-primary text-primary-contrast text-[13px] font-medium hover:opacity-90 disabled:opacity-50"
               >
                 {saving ? "Применяю…" : `Применить ${valid ? (pct > 0 ? "+" : "") + pct + "%" : ""}`}
               </button>

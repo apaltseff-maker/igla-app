@@ -125,14 +125,14 @@ export default async function CutsListPage({
   return (
     <main className="p-6 space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="text-2xl font-semibold">Крои</h1>
+        <h1 className="text-2xl font-semibold">Крой</h1>
 
         <div className="flex items-center gap-3">
           <Link
             className="rounded bg-black text-white px-4 py-2 text-sm"
             href="/app/cuts/new"
           >
-            Создать крои
+            Создать крой
           </Link>
           <BackButton />
         </div>
@@ -146,7 +146,7 @@ export default async function CutsListPage({
 
       {errorParam === 'not_found' && (
         <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-          Крои не найдены или нет доступа. Если только что создали крои — обновите страницу.
+          Крой не найден или нет доступа. Если только что создали крой — обновите страницу.
         </div>
       )}
       {cutsErr && <div className="text-sm text-red-600">{cutsErr.message}</div>}
@@ -181,7 +181,7 @@ export default async function CutsListPage({
           </label>
 
           <label className="grid gap-1">
-            <span className="text-sm">Найти крои по № пачки</span>
+            <span className="text-sm">Найти крой по № пачки</span>
             <input
               name="bundle"
               defaultValue={bundle}

@@ -17,7 +17,7 @@ const DAY_MS = 86400000;
 /** Минимальное количество в пачке: пачки меньше этого в расчёт не берутся. */
 const MIN_BUNDLE_QTY = 5;
 
-/** Названия служебных кроёв, которые не участвуют в расчёте (образцы, ФБС). */
+/** Названия служебных кроев, которые не участвуют в расчёте (образцы, ФБС). */
 const EXCLUDED_NAME_RE = /(^|[^а-яa-z])(образц|фбс)/i;
 
 /** Постраничная загрузка с проверкой ошибок: ошибка не должна молча «терять» данные. */
@@ -46,7 +46,7 @@ function isExcludedName(name: string): boolean {
  *
  * Остаток пачки = qty_total − (упаковано + брак по packaging_events) − (закрыто + брак по brigade_assignments).
  * В работе      = выдано швее (sewing_assignments), но ещё не упаковано + активные бригадные выдачи.
- * Темп модели   = число швей, шивших модель за последние 30 дней × темп одной швеи
+ * Темп модели   = число швей, которые шили модель за последние 30 дней × темп одной швеи
  *                 (упаковано за выбранный период ÷ число швей за период).
  * В расчёт не идут крои «образцы» и «фбс», а также пачки меньше 5 шт.
  */
@@ -73,7 +73,7 @@ export default async function CutSupplyPage() {
     fetchAllPagesStrict<any>((f, t) =>
       supabase
         .from("cut_bundles")
-        .select("id, bundle_no, cut_date, cut_name, qty_total, product_id, rate_final")
+        .select("id, bundle_no, cut_date, cut_name, qty_total, product_id, rate_final, cut_id")
         .eq("org_id", orgId)
         .order("id", { ascending: true })
         .range(f, t)
@@ -148,7 +148,13 @@ export default async function CutSupplyPage() {
   const bundleRate = new Map<string, number>();
   const bundleInfo = new Map<
     string,
-    { bundle_no: string | null; cut_name: string | null; cut_date: string | null; product_id: string | null }
+    {
+      bundle_no: string | null;
+      cut_name: string | null;
+      cut_date: string | null;
+      product_id: string | null;
+      cut_id: string | null;
+    }
   >();
   let excludedCount = 0;
   let excludedQty = 0;
@@ -176,6 +182,7 @@ export default async function CutSupplyPage() {
       cut_name: cutName || null,
       cut_date: b.cut_date ? String(b.cut_date).slice(0, 10) : null,
       product_id: pid,
+      cut_id: b.cut_id ? String(b.cut_id) : null,
     });
   }
 
@@ -339,6 +346,7 @@ export default async function CutSupplyPage() {
       cut_name: info?.cut_name ?? null,
       cut_date: info?.cut_date ?? null,
       product_id: info?.product_id ?? null,
+      cut_id: info?.cut_id ?? null,
       product_key: key,
       total: Math.round(total),
       closed: Math.round(closed),
@@ -371,7 +379,7 @@ export default async function CutSupplyPage() {
     const w30 = win30ByModel.get(key);
     const sewers30Ids = model30Sewers.get(key) ?? new Set<string>();
 
-    // Темп одной швеи за последние 30 дней: упаковано за 30 дней ÷ число швей, шивших модель за 30 дней
+    // Темп одной швеи за последние 30 дней: упаковано за 30 дней ÷ число швей, которые шили модель за 30 дней
     const seats: ModelSeat[] = Array.from(w30?.bySewer.entries() ?? [])
       .map(([sid, q]) => ({
         name: sewerLabel(sid),
@@ -436,6 +444,7 @@ export default async function CutSupplyPage() {
         cut_name: b.cut_name,
         cut_date: b.cut_date,
         product_id: b.product_id,
+        cut_id: b.cut_id,
         display: display || "Без названия",
         remaining: b.remaining,
         inWork: b.inWork,

@@ -373,7 +373,7 @@ export function CreateInvoiceClient({
               <tr
                 key={r.key}
                 className="hover:bg-blue-50/80 transition cursor-pointer"
-                title="Открыть карту кроёв (сколько штук какого размера накроили)"
+                title="Открыть карту кроя (сколько штук какого размера накроили)"
                 onClick={() => router.push(`/app/cuts/${cut.id}`)}
               >
                 <td className="px-3 py-2">{r.product_display}</td>

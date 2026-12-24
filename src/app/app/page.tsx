@@ -229,7 +229,7 @@ export default async function AppHomePage() {
 
         <div className="flex gap-2 flex-wrap">
           <Link className="rounded bg-black text-white px-4 py-2 text-sm" href="/app/cuts/new">
-            Создать ID кроёв
+            Создать ID кроя
           </Link>
           <Link className="rounded border px-4 py-2 text-sm" href="/app/assignments">
             Выдача швее
@@ -241,13 +241,13 @@ export default async function AppHomePage() {
       </div>
 
       {cutsErr && (
-        <div className="text-sm text-red-600">Ошибка загрузки кроёв: {cutsErr.message}</div>
+        <div className="text-sm text-red-600">Ошибка загрузки кроев: {cutsErr.message}</div>
       )}
 
       {/* Метрики (кликабельные виджеты) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         <KpiCard
-          title="Крои в работе"
+          title="Крой в работе"
           value={inWorkCuts}
           hint={`${num(inWorkQty)} шт в работе`}
           href="/app/cuts?status=in_work"
@@ -255,7 +255,7 @@ export default async function AppHomePage() {
         <KpiCard
           title="Накроено за месяц"
           value={num(monthCutQty)}
-          hint={`кроёв: ${monthCuts.length}`}
+          hint={`кроев: ${monthCuts.length}`}
           href="/app/cuts"
         />
         <KpiCard
@@ -286,7 +286,7 @@ export default async function AppHomePage() {
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-[13px]">
         <div className="rounded-xl border border-border bg-white px-4 py-3">
-          <div className="text-[12px] text-muted-foreground">Кроёв за 7 дней</div>
+          <div className="text-[12px] text-muted-foreground">Кроев за 7 дней</div>
           <div className="mt-1 text-[18px] font-semibold">{cuts7d}</div>
         </div>
         <div className="rounded-xl border border-border bg-white px-4 py-3">
@@ -400,7 +400,7 @@ export default async function AppHomePage() {
               <tr className="text-left text-muted-foreground">
                 <th className="px-3 py-2 font-medium w-[40px]">#</th>
                 <th className="px-3 py-2 font-medium">Закройщик</th>
-                <th className="px-3 py-2 font-medium w-[80px] text-right">Кроёв</th>
+                <th className="px-3 py-2 font-medium w-[80px] text-right">Кроев</th>
                 <th className="px-3 py-2 font-medium w-[90px] text-right">Пачек</th>
                 <th className="px-3 py-2 font-medium w-[110px] text-right">Накроено (шт)</th>
               </tr>
@@ -418,7 +418,7 @@ export default async function AppHomePage() {
               {cuttersMonth.length === 0 && (
                 <tr>
                   <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
-                    Нет кроёв за месяц
+                    Нет кроев за месяц
                   </td>
                 </tr>
               )}

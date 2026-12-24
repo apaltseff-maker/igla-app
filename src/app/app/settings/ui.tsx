@@ -40,13 +40,50 @@ export function SettingsClient({
   orgId,
   initialSettings,
   initialCounterparties,
+  initialForbidPackagingWithoutAssignment = false,
+  productionSettingsAvailable = true,
 }: {
   orgId: string;
   initialSettings: any | null;
   initialCounterparties: CounterpartyRow[];
+  initialForbidPackagingWithoutAssignment?: boolean;
+  productionSettingsAvailable?: boolean;
 }) {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  // Настройка производства: запрет упаковки кроя, который не выдали швее
+  const [forbidPackaging, setForbidPackaging] = useState<boolean>(initialForbidPackagingWithoutAssignment);
+  const [forbidSaving, setForbidSaving] = useState(false);
+  const [forbidMsg, setForbidMsg] = useState<string | null>(null);
+
+  async function saveForbidPackaging(next: boolean) {
+    setForbidMsg(null);
+    setForbidSaving(true);
+    const prev = forbidPackaging;
+    setForbidPackaging(next);
+    try {
+      const res = await fetch("/api/production-settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ forbid_packaging_without_assignment: next }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setForbidPackaging(prev);
+        setForbidMsg(j?.error ?? "Ошибка сохранения");
+        return;
+      }
+      setForbidPackaging(Boolean(j?.forbid_packaging_without_assignment));
+      setForbidMsg("Сохранено");
+      setTimeout(() => setForbidMsg(null), 2500);
+    } catch (e: any) {
+      setForbidPackaging(prev);
+      setForbidMsg(e?.message ?? "Ошибка сети");
+    } finally {
+      setForbidSaving(false);
+    }
+  }
 
   const [settings, setSettings] = useState<OrgSettings>(() => ({
     portal_name: initialSettings?.portal_name ?? "",
@@ -265,6 +302,33 @@ export function SettingsClient({
             placeholder="Например: Золотая игла"
           />
         </label>
+
+        <div className="pt-2 border-t border-border">
+          <label className="flex items-start gap-2 max-w-[620px] cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 cursor-pointer"
+              checked={forbidPackaging}
+              disabled={forbidSaving || !productionSettingsAvailable}
+              onChange={(e) => saveForbidPackaging(e.target.checked)}
+            />
+            <span>
+              <span className="block text-[13px] font-medium">Нельзя вносить на упаковку крой, который не выдали швее</span>
+              <span className="block text-[12px] text-muted-foreground">
+                Если включено, в «Упаковке» нельзя упаковать пачку, пока швея не получила крой в разделе «Выдача швее» —
+                выдача не будет добавляться задним числом. Выключено — нехватка выдачи добавляется автоматически.
+              </span>
+            </span>
+          </label>
+          {!productionSettingsAvailable && (
+            <div className="text-[12px] text-danger mt-1">
+              Таблица настроек производства не найдена — примените миграцию 20251223_operation_minutes_wage.sql.
+            </div>
+          )}
+          {forbidMsg && (
+            <div className={`text-[12px] mt-1 ${forbidMsg === "Сохранено" ? "text-emerald-700" : "text-danger"}`}>{forbidMsg}</div>
+          )}
+        </div>
       </section>
 
       {/* Юрлицо */}
