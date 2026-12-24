@@ -236,9 +236,21 @@ export default async function CutSupplyPage() {
   // Выдано швеям (в работе) и кто на какой пачке сейчас
   const assignedByBundle = new Map<string, number>();
   const assignInfoByBundle = new Map<string, Map<string, number>>();
+  const pkgByBundleAll = new Set<string>();
+  const assignByBundleAll = new Set<string>();
+  const brigByBundleAll = new Set<string>();
+  for (const e of pkgAll) {
+    const bid = String(e.bundle_id ?? "");
+    if (bid) pkgByBundleAll.add(bid);
+  }
+  for (const a of brigades) {
+    const bid = String(a.bundle_id ?? "");
+    if (bid) brigByBundleAll.add(bid);
+  }
   for (const a of assigns) {
     const bid = String(a.bundle_id ?? "");
     if (!bid) continue;
+    assignByBundleAll.add(bid);
     const qty = Number(a.qty ?? 0);
     assignedByBundle.set(bid, (assignedByBundle.get(bid) ?? 0) + qty);
     const sewer = a.sewer_employee_id ? String(a.sewer_employee_id) : "";
@@ -268,7 +280,14 @@ export default async function CutSupplyPage() {
   }
 
   // Собираем модели и списки пачек (для раскрытия строки и «Свободного кроя»)
-  type BundleRow = ModelBundle & { inWorkRegular: number; inWorkBrig: number; product_key: string };
+  type BundleRow = ModelBundle & {
+    inWorkRegular: number;
+    inWorkBrig: number;
+    product_key: string;
+    deletable: boolean;
+    blockReason: string;
+  };
+  const freeCandidates: BundleRow[] = [];
   const modelBundles = new Map<string, BundleRow[]>();
   const totAcc = { total: 0, closed: 0, remaining: 0, inWork: 0, free: 0 };
 
@@ -280,6 +299,22 @@ export default async function CutSupplyPage() {
     const remaining = Math.max(0, total - closed);
     totAcc.total += total;
     totAcc.closed += closed;
+
+    // Есть ли движения по пачке: если да, массовое удаление её не тронет (как в API bulk-delete)
+    const hasPkg = closedPkg > 0;
+    const hasAssign = (assignedByBundle.get(bid) ?? 0) > 0;
+    const hasBrig = (closedBrigByBundle.get(bid) ?? 0) > 0 || (inWorkBrigByBundle.get(bid) ?? 0) > 0;
+    // Дополнительно проверяем сырые списки (на случай нулевых записей — сам факт записи тоже движение)
+    const rawHasPkg = pkgByBundleAll.has(bid);
+    const rawHasAssign = assignByBundleAll.has(bid);
+    const rawHasBrig = brigByBundleAll.has(bid);
+    const reasons: string[] = [];
+    if (hasAssign || rawHasAssign) reasons.push("есть выдача швее");
+    if (hasPkg || rawHasPkg) reasons.push("есть упаковка");
+    if (hasBrig || rawHasBrig) reasons.push("есть выдача бригаде");
+    const deletable = reasons.length === 0;
+    const blockReason = reasons.join(", ");
+
     if (remaining <= 0) continue;
 
     const assigned = assignedByBundle.get(bid) ?? 0;
@@ -298,7 +333,7 @@ export default async function CutSupplyPage() {
       list = [];
       modelBundles.set(key, list);
     }
-    list.push({
+    const bundleRow: BundleRow = {
       bundle_id: bid,
       bundle_no: info?.bundle_no ?? null,
       cut_name: info?.cut_name ?? null,
@@ -315,7 +350,11 @@ export default async function CutSupplyPage() {
       currentSewers,
       inWorkRegular: Math.round(inWorkRegular),
       inWorkBrig: Math.round(inWorkBrig),
-    });
+      deletable,
+      blockReason,
+    };
+    list.push(bundleRow);
+    if (free > 0) freeCandidates.push(bundleRow);
   }
 
   const round1 = (v: number) => Math.round(v * 10) / 10;
@@ -358,6 +397,10 @@ export default async function CutSupplyPage() {
     const n7 = w7?.sewers.size ?? 0;
     const n14 = w14?.sewers.size ?? 0;
     const n30 = w30?.sewers.size ?? 0;
+    // Темп модели (шт/календ. день) = швеи за 30 дней × темп одной швеи за окно
+    const rowPace7 = sewers30Ids.size > 0 && n7 > 0 ? sewers30Ids.size * (q7 / n7 / 7) : 0;
+    const rowPace14 = sewers30Ids.size > 0 && n14 > 0 ? sewers30Ids.size * (q14 / n14 / 14) : 0;
+    const rowPace30 = sewers30Ids.size > 0 && n30 > 0 ? sewers30Ids.size * (q30 / n30 / 30) : 0;
 
     rows.push({
       product_id: key === "__none__" ? null : key,
@@ -398,7 +441,13 @@ export default async function CutSupplyPage() {
         inWork: b.inWork,
         free: b.free,
         total: b.total,
+        closed: b.closed,
         fotRemain: Math.round(b.free * b.rate),
+        deletable: b.deletable,
+        blockReason: b.blockReason,
+        modelPace7: rowPace7,
+        modelPace14: rowPace14,
+        modelPace30: rowPace30,
       });
     }
   }

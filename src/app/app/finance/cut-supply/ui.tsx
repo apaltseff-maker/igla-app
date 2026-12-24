@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 
 export type ModelSeat = {
   name: string;
@@ -24,6 +25,10 @@ export type ModelBundle = {
   rate: number;
   fotRemain: number;
   currentSewers: { name: string; qty: number }[];
+  /** Можно удалить пачку (нет выдач/упаковки/бригад) */
+  deletable: boolean;
+  /** Причина, по которой пачку нельзя удалить ("" — можно) */
+  blockReason: string;
 };
 
 export type ModelRow = {
@@ -69,6 +74,25 @@ export type FreeBundle = {
   free: number;
   total: number;
   fotRemain: number;
+  /** Упаковано (включая брак), шт */
+  closed: number;
+  /** Удалять можно, только если по пачке нет ни одной выдачи/упаковки/бригады */
+  deletable: boolean;
+  /** По какой причине пачку нельзя удалить ("" — можно) */
+  blockReason: string;
+  /** Темп модели, к которой относится пачка, шт/календ. день (для «хватит на») */
+  modelPace7: number;
+  modelPace14: number;
+  modelPace30: number;
+};
+
+type SkippedBundle = { id: string; reason: string; error: string };
+type FreeDeleteResult = {
+  ok: boolean;
+  deleted: string[];
+  deleted_count: number;
+  skipped: SkippedBundle[];
+  error?: string;
 };
 
 export type DayPoint = { date: string; qty: number };
@@ -313,6 +337,7 @@ export default function CutSupplyClient({
   excludedNames: string[];
   asOf: string;
 }) {
+  const router = useRouter();
   const [win, setWin] = useState<WindowKey>("30");
   const [workDaysRaw, setWorkDaysRaw] = useState<string>("6");
   const parsedWd = Math.trunc(Number(String(workDaysRaw).replace(",", ".")));
@@ -322,6 +347,14 @@ export default function CutSupplyClient({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [freeOpen, setFreeOpen] = useState(false);
   const [freeQuery, setFreeQuery] = useState("");
+
+  // Свободный крой: галочки и массовое удаление пачек
+  const [freeSelected, setFreeSelected] = useState<Set<string>>(new Set());
+  const [freeDeleting, setFreeDeleting] = useState(false);
+  const [freeNotice, setFreeNotice] = useState<string | null>(null);
+  const [freeSkipped, setFreeSkipped] = useState<SkippedBundle[]>([]);
+  const [freeError, setFreeError] = useState<string | null>(null);
+  const freeHeadRef = useRef<HTMLInputElement>(null);
 
   const perSewer = (r: { perSewer7: number; perSewer14: number; perSewer30: number }) =>
     win === "7" ? r.perSewer7 : win === "14" ? r.perSewer14 : r.perSewer30;
@@ -364,6 +397,148 @@ export default function CutSupplyClient({
       [b.display, b.cut_name ?? "", b.bundle_no ?? ""].some((s) => s.toLowerCase().includes(q))
     );
   }, [freeBundles, freeQuery]);
+
+  const freeBundlePace = (b: FreeBundle) => (win === "7" ? b.modelPace7 : win === "14" ? b.modelPace14 : b.modelPace30);
+  const freeDeletableCount = freeBundles.reduce((s, b) => s + (b.deletable ? 1 : 0), 0);
+  const freeLockedCount = freeBundles.length - freeDeletableCount;
+  const freeSelectedBundles = freeBundles.filter((b) => freeSelected.has(b.bundle_id));
+
+  // Убрать из выделения пачки, которые пропали или стали недоступны после перезагрузки данных
+  const freeSig = useMemo(
+    () =>
+      freeBundles
+        .filter((b) => b.deletable)
+        .map((b) => b.bundle_id)
+        .join("|"),
+    [freeBundles]
+  );
+  useEffect(() => {
+    const present = new Set(freeSig.split("|").filter(Boolean));
+    setFreeSelected((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) if (present.has(id)) next.add(id);
+      return next.size === prev.size ? prev : next;
+    });
+  }, [freeSig]);
+
+  const freeFilteredDeletable = freeFiltered.filter((b) => b.deletable);
+  const freeAllSelected =
+    freeFilteredDeletable.length > 0 && freeFilteredDeletable.every((b) => freeSelected.has(b.bundle_id));
+  const freeSomeSelected = freeFilteredDeletable.some((b) => freeSelected.has(b.bundle_id)) && !freeAllSelected;
+  useEffect(() => {
+    if (freeHeadRef.current) freeHeadRef.current.indeterminate = freeSomeSelected;
+  }, [freeSomeSelected, freeOpen]);
+
+  function toggleFree(id: string) {
+    setFreeSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setFreeNotice(null);
+    setFreeError(null);
+  }
+
+  function toggleFreeAll() {
+    setFreeSelected((prev) => {
+      const next = new Set(prev);
+      if (freeAllSelected) for (const b of freeFiltered) next.delete(b.bundle_id);
+      else for (const b of freeFilteredDeletable) next.add(b.bundle_id);
+      return next;
+    });
+    setFreeNotice(null);
+    setFreeError(null);
+  }
+
+  function clearFreeSelection() {
+    setFreeSelected(new Set());
+    setFreeSkipped([]);
+    setFreeNotice(null);
+    setFreeError(null);
+  }
+
+  /** Возраст пачки, дни: от даты кроя до «на дату» (asOf) — детерминированно, без времени клиента. */
+  const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
+  const ageDays = (cutDate: string | null): number | null => {
+    if (!cutDate) return null;
+    const t = Date.parse(`${cutDate}T00:00:00Z`);
+    if (!Number.isFinite(t) || !Number.isFinite(asOfMs)) return null;
+    return Math.max(0, Math.floor((asOfMs - t) / 86400000));
+  };
+  const ageLabel = (cutDate: string | null) => {
+    const d = ageDays(cutDate);
+    if (d == null) return "";
+    if (d < 1) return "сегодня";
+    return `${d} ${plural(d, "день", "дня", "дней")} назад`;
+  };
+
+  /** Короткий текст для списка «не удалено»: модель · № пачки */
+  const bundleTitle = (id: string) => {
+    const b = freeBundles.find((x) => x.bundle_id === id);
+    if (!b) return `пачка ${id.slice(0, 8)}…`;
+    return [b.display, b.bundle_no ? `№ ${b.bundle_no}` : null].filter(Boolean).join(" · ");
+  };
+
+  async function deleteFreeSelected() {
+    const selected = freeSelectedBundles.filter((b) => b.deletable);
+    if (selected.length === 0 || freeDeleting) return;
+    const ids = selected.map((b) => b.bundle_id);
+    const totalFree = selected.reduce((s, b) => s + b.free, 0);
+    const ok = confirm(
+      `Удалить выбранные пачки (${ids.length} шт, свободного кроя ${n(totalFree)} шт)?\n` +
+        "Пачка удаляется целиком вместе со строками кроя (модель, цвет, размер).\n" +
+        "Действие необратимо. Если по пачке уже была выдача швее, упаковка или выдача бригаде — пачка останется."
+    );
+    if (!ok) return;
+
+    setFreeDeleting(true);
+    setFreeError(null);
+    setFreeNotice(null);
+    setFreeSkipped([]);
+    try {
+      const res = await fetch("/api/cut-bundles/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bundle_ids: ids }),
+      });
+      const body = (await res.json().catch(() => ({}))) as FreeDeleteResult;
+      if (!res.ok) {
+        setFreeError(body?.error || `Ошибка удаления (${res.status})`);
+        return;
+      }
+      const deletedIds = new Set((body.deleted ?? []) as string[]);
+      const skipped = Array.isArray(body.skipped) ? body.skipped : [];
+      // Обновляем расчёт на сервере: удалённые пачки пропадут из «Свободного кроя» и итогов
+      if (deletedIds.size > 0) {
+        router.refresh();
+      }
+      const deletedQty = selected.filter((b) => deletedIds.has(b.bundle_id)).reduce((s, b) => s + b.free, 0);
+      if (deletedIds.size > 0) {
+        setFreeNotice(`Удалено пачек: ${deletedIds.size} (свободного кроя ${n(deletedQty)} шт)`);
+      }
+      if (skipped.length > 0) {
+        setFreeSkipped(skipped);
+        // оставляем в выделении только те, что действительно не удалились
+        setFreeSelected(new Set(skipped.map((s) => s.id)));
+      } else {
+        setFreeSkipped([]);
+        setFreeSelected(new Set());
+      }
+    } catch (e) {
+      setFreeError(e instanceof Error ? e.message : "Ошибка сети при удалении");
+    } finally {
+      setFreeDeleting(false);
+    }
+  }
+
+  /** Сколько дней пошива «заберет» свободный остаток пачки при темпе её модели. */
+  const freeDurText = (b: FreeBundle): string => {
+    const pace = freeBundlePace(b);
+    if (!(pace > 0)) return "";
+    const d = durationText(b.free, pace, workDays);
+    return d.main;
+  };
 
   const paceLabel = WINDOW_LABEL[win];
   const wd = Math.min(7, Math.max(1, workDays));
@@ -423,7 +598,10 @@ export default function CutSupplyClient({
       </div>
 
       {/* Свободный крой: список пачек, которые ещё не выданы швеям */}
-      {freeOpen && (
+      {freeOpen && (() => {
+        const freeFilteredDeletable = freeFiltered.filter((b) => b.deletable);
+        const selectedDeletable = freeSelectedBundles.filter((b) => b.deletable);
+        return (
         <div className="border border-accent/50 rounded-xl bg-card overflow-hidden">
           <div className="px-4 py-3 bg-bg/60 flex items-center gap-3 flex-wrap border-b border-border">
             <div className="font-semibold">
@@ -444,10 +622,84 @@ export default function CutSupplyClient({
               Скрыть
             </button>
           </div>
+
+          {/* Панель действий над выделением */}
+          <div className="px-4 py-2 flex items-center gap-2 flex-wrap border-b border-border min-h-[44px]">
+            {freeSelectedBundles.length > 0 ? (
+              <>
+                <span className="text-[13px] text-muted">
+                  Выбрано: <b className="text-text">{freeSelectedBundles.length}</b>{" "}
+                  {plural(freeSelectedBundles.length, "пачка", "пачки", "пачек")}
+                  {freeSelectedBundles.length - selectedDeletable.length > 0
+                    ? ` (${freeSelectedBundles.length - selectedDeletable.length} нельзя удалить)`
+                    : ""}
+                </span>
+                <button
+                  type="button"
+                  disabled={freeDeleting || selectedDeletable.length === 0}
+                  onClick={deleteFreeSelected}
+                  className="h-8 px-3 rounded-lg bg-red-600 text-white text-[13px] font-medium disabled:opacity-50 hover:bg-red-700"
+                >
+                  {freeDeleting ? "Удаление…" : `Удалить выбранные (${selectedDeletable.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={freeDeleting}
+                  onClick={clearFreeSelection}
+                  className="h-8 px-3 rounded-lg border border-border text-[13px] hover:bg-muted/40 disabled:opacity-50"
+                >
+                  Снять выделение
+                </button>
+              </>
+            ) : (
+              <span className="text-[13px] text-muted">
+                Отметьте галочками пачки, чтобы удалить несколько сразу (пачки без выдач и упаковки).
+                {freeLockedCount > 0
+                  ? ` ${freeLockedCount} ${plural(freeLockedCount, "пачка", "пачки", "пачек")} с движениями удалить нельзя.`
+                  : ""}
+              </span>
+            )}
+          </div>
+
+          {freeNotice && (
+            <div className="mx-4 my-2 text-[13px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
+              {freeNotice}
+            </div>
+          )}
+          {freeError && (
+            <div className="mx-4 my-2 text-[13px] text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
+              {freeError}
+            </div>
+          )}
+          {freeSkipped.length > 0 && (
+            <div className="mx-4 my-2 text-[13px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              <div className="font-medium mb-1">Не удалено пачек: {freeSkipped.length}</div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {freeSkipped.map((s) => (
+                  <li key={s.id}>
+                    {bundleTitle(s.id)} — {s.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-            <table className="w-full min-w-[760px] text-[13px]">
-              <thead className="bg-bg sticky top-0">
+            <table className="w-full min-w-[860px] text-[13px]">
+              <thead className="bg-bg sticky top-0 z-10">
                 <tr className="text-left">
+                  <th className="px-3 py-2 w-8">
+                    <input
+                      ref={freeHeadRef}
+                      type="checkbox"
+                      aria-label="Выбрать все пачки, которые можно удалить"
+                      title="Выбрать все пачки, которые можно удалить"
+                      className="h-4 w-4 cursor-pointer align-middle"
+                      checked={freeAllSelected}
+                      disabled={freeFilteredDeletable.length === 0 || freeDeleting}
+                      onChange={toggleFreeAll}
+                    />
+                  </th>
                   <th className="px-3 py-2 font-semibold">Модель</th>
                   <th className="px-3 py-2 font-semibold">Крой</th>
                   <th className="px-3 py-2 font-semibold">Дата кроя</th>
@@ -460,24 +712,71 @@ export default function CutSupplyClient({
                 </tr>
               </thead>
               <tbody>
-                {freeFiltered.map((b) => (
-                  <tr key={b.bundle_id} className="border-t border-border hover:bg-bg/50">
-                    <td className="px-3 py-2 font-medium">{b.display}</td>
-                    <td className="px-3 py-2">{b.cut_name ?? "—"}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{fmtDate(b.cut_date)}</td>
-                    <td className="px-3 py-2 font-semibold">{b.bundle_no ?? "—"}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{n(b.total)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{n(b.remaining)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{n(b.inWork)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums font-semibold">{n(b.free)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-muted">
-                      {b.fotRemain > 0 ? `${money(b.fotRemain)} ₽` : "—"}
-                    </td>
-                  </tr>
-                ))}
+                {freeFiltered.map((b) => {
+                  const isSel = freeSelected.has(b.bundle_id);
+                  const d = ageDays(b.cut_date);
+                  const old = d != null && d >= 180;
+                  const durTxt = freeDurText(b);
+                  return (
+                    <tr
+                      key={b.bundle_id}
+                      className={`border-t border-border hover:bg-bg/50 ${isSel ? "bg-red-50/60" : ""}`}
+                    >
+                      <td className="px-3 py-2 align-middle">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 cursor-pointer align-middle disabled:cursor-not-allowed"
+                          aria-label={`Выбрать пачку ${b.bundle_no ?? ""}`}
+                          title={b.deletable ? "Выбрать пачку" : b.blockReason || "Нельзя удалить"}
+                          checked={isSel}
+                          disabled={!b.deletable || freeDeleting}
+                          onChange={() => toggleFree(b.bundle_id)}
+                        />
+                      </td>
+                      <td className="px-3 py-2 font-medium">
+                        {b.display}
+                        {!b.deletable && (
+                          <span
+                            className="ml-1.5 text-[11px] text-muted align-middle"
+                            title={`Нельзя удалить: ${b.blockReason || "есть движения по пачке"}`}
+                          >
+                            🔒
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">{b.cut_name ?? "—"}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div>{fmtDate(b.cut_date)}</div>
+                        {ageLabel(b.cut_date) && (
+                          <div className={`text-[11px] ${old ? "text-red-600" : "text-muted"}`}>
+                            {ageLabel(b.cut_date)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-semibold">
+                        {b.bundle_no ?? "—"}
+                        {b.closed > 0 && (
+                          <div className="text-[11px] font-normal text-amber-700" title="По пачке уже есть упаковка/брак">
+                            упаковано {n(b.closed)} из {n(b.total)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">{n(b.total)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{n(b.remaining)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{n(b.inWork)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums font-semibold">
+                        <div>{n(b.free)}</div>
+                        {durTxt && <div className="text-[11px] font-normal text-muted">≈ {durTxt}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-muted">
+                        {b.fotRemain > 0 ? `${money(b.fotRemain)} ₽` : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {freeFiltered.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-3 py-6 text-muted">
+                    <td colSpan={10} className="px-3 py-6 text-muted">
                       {freeBundles.length === 0
                         ? "Свободного кроя нет — весь остаток выдан швеям или бригадам."
                         : "Ничего не найдено по фильтру."}
@@ -488,7 +787,8 @@ export default function CutSupplyClient({
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Параметры расчёта */}
       <div className="rounded-xl border border-border bg-card p-4 shadow-soft flex items-end gap-4 flex-wrap">
@@ -823,7 +1123,8 @@ export default function CutSupplyClient({
         <div>
           <b>Как считается.</b> Остаток кроя = накроено по пачкам минус уже закрытое (упаковано + брак по упаковке и
           закрыто + брак по бригадам). «В работе» — выдано швеям или бригадам, но ещё не упаковано. «Свободно» — ещё
-          не выдано, лежит на складе (нажмите на карточку «Свободный крой», чтобы увидеть список пачек). Нажмите на
+          не выдано, лежит на складе (нажмите на карточку «Свободный крой», чтобы увидеть список пачек и удалить
+          устаревшие — галочки + «Удалить выбранные»; под датой кроя показан возраст пачки). Нажмите на
           строку модели, чтобы раскрыть расчёт по ней.
         </div>
         <div>
